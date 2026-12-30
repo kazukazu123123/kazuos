@@ -1,8 +1,8 @@
 use super::{call, exit, grant, ipc_receive, ipc_send};
 use kazuos_abi::*;
 use kazuos_gui::{
-    COMMIT, Canvas, SET_BLUR, SET_STYLE, SIZES, STOP, STYLE_BORDERLESS, STYLE_MOVABLE,
-    STYLE_RESIZABLE, STYLE_TITLEBAR, paint_size,
+    COMMIT, Canvas, SET_BLUR, SET_STYLE, STOP, STYLE_BORDERLESS, STYLE_MOVABLE, STYLE_RESIZABLE,
+    STYLE_TITLEBAR, paint_size,
 };
 
 /// Ask the compositor to blur the backdrop behind the transparent
@@ -61,10 +61,11 @@ pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {
     );
     assert_eq!(call(APP_LAUNCH, 0, 0).0, DENIED);
     assert_eq!(call(APP_TERMINATE, 0, 0).0, DENIED);
+    assert_eq!(call(SURFACE_RESIZE, 0, 0).0, DENIED);
     if index != TASKMGR {
         assert_eq!(call(GET_PROCESS_INFO, 0, 0).0, DENIED);
     }
-    assert!((w * h) as u64 * 4 <= SURFACE_PAGES * 4096);
+    assert!(w as u64 <= SURFACE_MAX_W && h as u64 <= SURFACE_MAX_H);
     loop {
         while let Some((sender, event)) = ipc_receive() {
             if sender != DESKTOP {
@@ -74,7 +75,7 @@ pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {
                 exit(0)
             }
             if let Some(size) = paint_size(event) {
-                assert!((size.0 * size.1) as u64 * 4 <= SURFACE_PAGES * 4096);
+                assert!(size.0 as u64 <= SURFACE_MAX_W && size.1 as u64 <= SURFACE_MAX_H);
                 (w, h) = size;
             }
             // Exclusive producer until COMMIT. The grant was validated above;

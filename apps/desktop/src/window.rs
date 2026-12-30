@@ -68,70 +68,13 @@ fn cursor_for(edges: u8) -> Cursor {
     }
 }
 
-fn isqrt(n: i64) -> i64 {
-    let mut r = n;
-    let mut y = (r + 1) / 2;
-    while y < r {
-        r = y;
-        y = (r + n / r) / 2;
-    }
-    r
-}
-// Clamp a desired client size to the minimum, the screen, and the
-// fixed surface capacity. The two dimensions share one pixel
-// budget, so they cannot be clamped independently: at the limit,
-// growing one dimension must stop instead of shrinking the other.
-// The result is the point where the drag ray from the start size to
-// the desired size crosses the capacity boundary. A single-edge
-// drag therefore keeps the other dimension exactly, a corner drag
-// grows both dimensions along the drag direction, and dragging
-// further in the same direction leaves the size unchanged instead
-// of trading width for height.
-fn clamp_client_size(
-    desired: (i32, i32),
-    start: (i32, i32),
-    max: (i32, i32),
-    capacity: i32,
-) -> (i32, i32) {
+// Plain per-dimension min/max clamp. The kernel grows the surface
+// to whatever size this returns (up to the maximum client size),
+// so the two dimensions never trade against each other: widening
+// at the limit keeps the height, and vice versa.
+fn clamp_client_size(desired: (i32, i32), max: (i32, i32)) -> (i32, i32) {
     let max = (max.0.max(MIN_W), max.1.max(MIN_H));
-    let desired = (desired.0.clamp(MIN_W, max.0), desired.1.clamp(MIN_H, max.1));
-    if desired.0 * desired.1 <= capacity {
-        return desired;
-    }
-    let mut start = (start.0.clamp(MIN_W, max.0), start.1.clamp(MIN_H, max.1));
-    if start.0 * start.1 > capacity {
-        // Defensive only: a live window always fits its surface.
-        // Shrink the start size onto the boundary so the ray below
-        // starts from a feasible point.
-        start.0 =
-            (isqrt(capacity as i64 * start.0 as i64 / start.1 as i64) as i32).clamp(MIN_W, start.0);
-        start.1 = (capacity / start.0).clamp(MIN_H, start.1);
-        if start.0 * start.1 > capacity {
-            start.0 = capacity / start.1;
-        }
-    }
-    // Binary search the largest fraction of the start-to-desired
-    // segment whose size still fits the capacity. Feasibility is a
-    // prefix of the segment: the start fits, the desired size does
-    // not, and the pixel count crosses the boundary only once.
-    const SCALE: i64 = 1 << 20;
-    let at = |t: i64| {
-        (
-            start.0 + ((desired.0 - start.0) as i64 * t / SCALE) as i32,
-            start.1 + ((desired.1 - start.1) as i64 * t / SCALE) as i32,
-        )
-    };
-    let (mut lo, mut hi) = (0i64, SCALE);
-    while lo < hi {
-        let mid = (lo + hi + 1) / 2;
-        let (w, h) = at(mid);
-        if w * h <= capacity {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    at(lo)
+    (desired.0.clamp(MIN_W, max.0), desired.1.clamp(MIN_H, max.1))
 }
 struct Window {
     // Monotonic desktop-chosen ID, stable while the window is open and
@@ -487,7 +430,7 @@ impl Manager {
         }
         self.next_id += 1;
         let (w, h) = SIZES[app];
-        assert!((w * h) as u64 * 4 <= SURFACE_PAGES * 4096);
+        assert!(w as u64 <= SURFACE_MAX_W && h as u64 <= SURFACE_MAX_H);
         // Private snapshot in the compositor heap, sized to the app.
         // A stable copy keeps client writes out of the scene. It starts
         // fully transparent until the client first commits.
@@ -760,17 +703,12 @@ impl Manager {
             r.1 = start.1 + dy;
             r.3 = start.3 - dy;
         }
-        // Client size is bounded below, by the screen, and by the
-        // fixed surface capacity; the surface itself is not
-        // reallocated, only the used region changes.
-        let max_w = (s.w as i32).min(1024);
-        let max_h = (s.h as i32 - TASKBAR).min(768);
-        let (w, h) = clamp_client_size(
-            (r.2 - 2 * left, r.3 - top - bottom),
-            (start.2 - 2 * left, start.3 - top - bottom),
-            (max_w, max_h),
-            (SURFACE_PAGES * 1024) as i32,
-        );
+        // Client size clamps per dimension to the minimum, the
+        // screen, and the maximum client size. The kernel grows
+        // the surface to fit before the client is told the size.
+        let max_w = (s.w as i32).min(SURFACE_MAX_W as i32);
+        let max_h = (s.h as i32 - TASKBAR).min(SURFACE_MAX_H as i32);
+        let (w, h) = clamp_client_size((r.2 - 2 * left, r.3 - top - bottom), (max_w, max_h));
         if edges & EDGE_L != 0 {
             r.0 = start.0 + start.2 - (w + 2 * left);
         }
@@ -781,6 +719,13 @@ impl Manager {
         r.3 = h + top + bottom;
         let old = self.bounds(i);
         if r == old {
+            return;
+        }
+        if self.win(i).unwrap().size != (w, h)
+            && call(SURFACE_RESIZE, i as u64, w as u64 | (h as u64) << 32).0 != 0
+        {
+            // Out of memory for a bigger surface: keep the old size
+            // instead of telling the client a size it cannot draw.
             return;
         }
         let win = self.win_mut(i).unwrap();

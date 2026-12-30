@@ -70,7 +70,10 @@ pub fn mem_free(ptr: *mut u8, pages: u64) -> bool {
 pub fn grant(id: u64, writable: bool) -> *mut u32 {
     let (status, va, packed) = call(SURFACE_INFO, id, 0);
     assert_eq!(status, 0);
-    assert_eq!(packed, (SURFACE_PAGES * 4096) << 1 | writable as u64);
+    // The byte count varies with the window size; it only grows.
+    assert_eq!(packed & 1, writable as u64);
+    let bytes = packed >> 1;
+    assert!(bytes > 0 && bytes % 4096 == 0 && bytes <= SURFACE_MAX_PAGES * 4096);
     assert!((SHARED_BASE..SHARED_END).contains(&va));
     va as *mut u32
 }

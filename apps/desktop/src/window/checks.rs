@@ -164,7 +164,10 @@ impl Manager {
             let (pid, data, ticks) = self.info_of(w.pid);
             let (bytes, image) = unpack_process(data);
             assert_eq!((pid, image), (w.pid, w.app));
-            assert!(pid > DESKTOP && bytes > SURFACE_PAGES * 4096 && ticks > 0);
+            let (sw, sh) = SIZES[w.app];
+            assert!(
+                pid > DESKTOP && bytes > surface_pages(sw as u64, sh as u64) * 4096 && ticks > 0
+            );
         }
         for (row, name) in [(0, "idle"), (1, "init"), (2, "desktop"), (5, "paint")] {
             self.check_label(taskmgr_id, 316, 53 + 16 * row, name, 0xe6ebf0, 0x161c26);
@@ -245,8 +248,8 @@ impl Manager {
             win.blur = false;
             win.enqueue_paint();
             // Window styles: borderless has no insets, edge hit testing
-            // picks resize cursors, and resizing changes the client size
-            // within the surface capacity.
+            // picks resize cursors, and resizing changes the client
+            // size with a plain min/max clamp.
             {
                 assert_eq!(edge_at(Rect(100, 100, 200, 100), 102, 150), EDGE_L);
                 assert_eq!(edge_at(Rect(100, 100, 200, 100), 298, 198), EDGE_R | EDGE_B);
@@ -254,78 +257,21 @@ impl Manager {
                 assert!(cursor_for(EDGE_T) == Cursor::Vertical);
                 assert!(cursor_for(EDGE_L | EDGE_T) == Cursor::DiagonalNwSe);
                 assert!(cursor_for(EDGE_R | EDGE_T) == Cursor::DiagonalNeSw);
-                // At the surface capacity limit, widening keeps the
-                // height and heightening keeps the width. A corner
-                // drag stops where the drag ray crosses the capacity
-                // boundary, so dragging further in the same direction
-                // never trades width for height.
-                let capacity = (SURFACE_PAGES * 1024) as i32;
-                assert_eq!(
-                    clamp_client_size((1024, 300), (400, 300), (1024, 768), capacity),
-                    (capacity / 300, 300)
-                );
-                assert_eq!(
-                    clamp_client_size((400, 768), (400, 300), (1024, 768), capacity),
-                    (400, capacity / 400)
-                );
-                assert_eq!(
-                    clamp_client_size((800, 600), (400, 300), (1024, 768), capacity),
-                    (455, 341)
-                );
-                assert_eq!(
-                    clamp_client_size((1024, 300), (400, 300), (1024, 768), capacity),
-                    (capacity / 300, 300)
-                );
-                assert_eq!(
-                    clamp_client_size((10, 10), (400, 300), (1024, 768), capacity),
-                    (MIN_W, MIN_H)
-                );
-                // Regression: from the Notes size, a corner drag used
-                // to grow the width and then shrink it back toward
-                // the start width as the mouse moved further down.
-                // Along one drag direction the clamped size is now
-                // stable once the boundary is reached.
-                let notes = (464, 304);
-                assert_eq!(
-                    clamp_client_size((700, 500), notes, (1024, 760), capacity),
-                    (484, 321)
-                );
-                assert_eq!(
-                    clamp_client_size((1024, 760), notes, (1024, 760), capacity),
-                    (484, 321)
-                );
-                assert_eq!(
-                    clamp_client_size((492, 326), notes, (1024, 760), capacity),
-                    (485, 320)
-                );
-                assert_eq!(
-                    clamp_client_size((520, 349), notes, (1024, 760), capacity),
-                    (485, 320)
-                );
-                // Exhaustive clamp invariants over a coarse grid:
-                // the result fits the capacity, stays inside the
-                // minimum and maximum, and lies between the start
-                // size and the clamped desired size in each
-                // dimension, so no dimension ever moves against the
-                // drag direction or past the start size.
-                for sw in (MIN_W..=1024).step_by(37) {
-                    for sh in (MIN_H..=760).step_by(41) {
-                        if sw * sh > capacity {
-                            continue;
-                        }
-                        for dw in (0..1400).step_by(53) {
-                            for dh in (0..1000).step_by(47) {
-                                let (w, h) =
-                                    clamp_client_size((dw, dh), (sw, sh), (1024, 760), capacity);
-                                assert!((MIN_W..=1024).contains(&w));
-                                assert!((MIN_H..=760).contains(&h));
-                                assert!(w * h <= capacity);
-                                let cw = dw.clamp(MIN_W, 1024);
-                                let ch = dh.clamp(MIN_H, 760);
-                                assert!(w >= sw.min(cw) && w <= sw.max(cw));
-                                assert!(h >= sh.min(ch) && h <= sh.max(ch));
-                            }
-                        }
+                // Plain per-dimension min/max: each dimension
+                // clamps on its own, so widening at the limit
+                // keeps the height and heightening keeps the
+                // width. The kernel grows the surface to fit.
+                assert_eq!(clamp_client_size((2000, 300), (1024, 768)), (1024, 300));
+                assert_eq!(clamp_client_size((400, 2000), (1024, 768)), (400, 768));
+                assert_eq!(clamp_client_size((2000, 2000), (1024, 768)), (1024, 768));
+                assert_eq!(clamp_client_size((10, 10), (1024, 768)), (MIN_W, MIN_H));
+                assert_eq!(clamp_client_size((464, 304), (1024, 768)), (464, 304));
+                for dw in (-200..1600).step_by(37) {
+                    for dh in (-200..1200).step_by(41) {
+                        assert_eq!(
+                            clamp_client_size((dw, dh), (1024, 760)),
+                            (dw.clamp(MIN_W, 1024), dh.clamp(MIN_H, 760))
+                        );
                     }
                 }
                 let win = self.win_mut(paint_id).unwrap();
@@ -345,13 +291,15 @@ impl Manager {
                 let shrunk = self.bounds(paint_id);
                 self.resize(paint_id, EDGE_R | EDGE_B, shrunk, 80, 40, s);
                 assert_eq!(self.win(paint_id).unwrap().size, size);
-                // Dragging far past the capacity limit from the
-                // right edge clamps the width and keeps the height.
+                // Dragging far past the maximum from the right
+                // edge clamps the width to the maximum and keeps
+                // the height exactly.
+                let max_w = (s.w as i32).min(SURFACE_MAX_W as i32);
+                let max_h = (s.h as i32 - TASKBAR).min(SURFACE_MAX_H as i32);
                 let start = self.bounds(paint_id);
                 self.resize(paint_id, EDGE_R, start, 5000, 0, s);
                 let wide = self.win(paint_id).unwrap().size;
-                assert_eq!(wide.1, size.1);
-                assert_eq!(wide.0, capacity / size.1);
+                assert_eq!(wide, (max_w, size.1));
                 let wide_bounds = self.bounds(paint_id);
                 self.resize(paint_id, EDGE_R, wide_bounds, size.0 - wide.0, 0, s);
                 assert_eq!(self.win(paint_id).unwrap().size, size);
@@ -360,9 +308,30 @@ impl Manager {
                 self.resize(paint_id, EDGE_L, start, -5000, 0, s);
                 let grown = self.bounds(paint_id);
                 assert_eq!(grown.0 + grown.2, start.0 + start.2);
-                assert_eq!(self.win(paint_id).unwrap().size.1, size.1);
+                assert_eq!(self.win(paint_id).unwrap().size, (max_w, size.1));
                 self.resize(paint_id, EDGE_L, grown, start.0 - grown.0, 0, s);
                 assert_eq!(self.bounds(paint_id), start);
+                // A corner drag reaches the full maximum size. The
+                // kernel grows the surface to back it, which the
+                // grant byte count reports, and the client then
+                // commits a frame at that size.
+                let start = self.bounds(paint_id);
+                self.resize(paint_id, EDGE_R | EDGE_B, start, 5000, 5000, s);
+                assert_eq!(self.win(paint_id).unwrap().size, (max_w, max_h));
+                let (status, _, packed) = call(SURFACE_INFO, paint_id as u64, 0);
+                assert_eq!(status, 0);
+                assert!(packed >> 1 >= (max_w * max_h) as u64 * 4);
+                self.start();
+                let big = self.bounds(paint_id);
+                self.resize(
+                    paint_id,
+                    EDGE_R | EDGE_B,
+                    big,
+                    size.0 - max_w,
+                    size.1 - max_h,
+                    s,
+                );
+                assert_eq!(self.win(paint_id).unwrap().size, size);
                 self.win_mut(paint_id).unwrap().enqueue_paint();
             }
             self.start();

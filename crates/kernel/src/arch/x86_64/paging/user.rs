@@ -1,7 +1,9 @@
 use super::{ADDRESS, Frames, PAGE, PRESENT, RO, RW, RX, Tables, W, current_root};
 use crate::bsp::Cell;
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
-use kazuos_abi::{AGAIN, HEAP_BASE, HEAP_END, INVALID, SHARED_BASE, SHARED_END, SURFACE_STRIDE};
+use kazuos_abi::{
+    AGAIN, HEAP_BASE, HEAP_END, INVALID, SHARED_BASE, SHARED_END, SURFACE_MAX_PAGES, SURFACE_STRIDE,
+};
 
 pub const BASE: u64 = 0x4000_0000_0000;
 pub const END: u64 = BASE + 512 * PAGE;
@@ -480,7 +482,7 @@ impl Space {
         id: u64,
         count: u64,
     ) -> Result<(), &'static str> {
-        if !(1..=512).contains(&count) {
+        if !(1..=SURFACE_MAX_PAGES).contains(&count) {
             return Err("invalid grant");
         }
         if self.shared.contains_key(&id) || reader.shared.contains_key(&id) {
@@ -564,6 +566,92 @@ impl Space {
             );
         });
         Ok(())
+    }
+
+    // Grow a live surface to `count` pages at its existing address.
+    // Both processes must be inactive. The surface never shrinks:
+    // pages stay mapped as a high-water mark until the window
+    // closes, so a client still drawing at the old size can never
+    // fault on a page the resize took away, and the address both
+    // sides already hold stays valid. Returns the pages added.
+    pub fn grow_shared(
+        &mut self,
+        reader: &mut Space,
+        frames: &mut Frames,
+        id: u64,
+        count: u64,
+    ) -> Result<u64, &'static str> {
+        if !(1..=SURFACE_MAX_PAGES).contains(&count) {
+            return Err("invalid grant");
+        }
+        let (va, old) = {
+            let mine = self.shared.get(&id).ok_or("no such grant")?;
+            let theirs = reader.shared.get(&id).ok_or("no such grant")?;
+            assert_eq!(mine.va, theirs.va);
+            assert_eq!(mine.pages.len(), theirs.pages.len());
+            assert_eq!(Rc::strong_count(&mine.pages), 2);
+            (mine.va, mine.pages.len() as u64)
+        };
+        if count <= old {
+            return Ok(0);
+        }
+        let added = count - old;
+        let mut fresh = Vec::new();
+        for _ in 0..added {
+            let Some(p) = frames.alloc() else {
+                for page in fresh {
+                    frames.free(page).expect("shared rollback");
+                }
+                return Err("shared buffer OOM");
+            };
+            // Zero before granting access to either address space, so
+            // the grown region composites as transparent until drawn.
+            unsafe { (p as *mut u8).write_bytes(0, PAGE as usize) }
+            fresh.push(p);
+        }
+        // Map the new pages into both spaces. On failure unmap only
+        // the pages that actually landed and return the frames; the
+        // old surface is untouched either way.
+        let mut mapped = [0u64; 2];
+        let mut failure = None;
+        for (side, (space, rights)) in [(&mut *self, RW), (&mut *reader, RO)]
+            .into_iter()
+            .enumerate()
+        {
+            for (i, &page) in fresh.iter().enumerate() {
+                match space.extra(frames, va + (old + i as u64) * PAGE, page, rights) {
+                    Ok(()) => mapped[side] += 1,
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
+                }
+            }
+            if failure.is_some() {
+                break;
+            }
+        }
+        if let Some(e) = failure {
+            self.unmap_extra(frames, va + old * PAGE, mapped[0]);
+            reader.unmap_extra(frames, va + old * PAGE, mapped[1]);
+            for page in fresh {
+                frames.free(page).expect("shared rollback");
+            }
+            return Err(e);
+        }
+        let mut backing = (*self.shared[&id].pages).clone();
+        backing.extend_from_slice(&fresh);
+        let pages = Rc::new(backing);
+        self.shared.get_mut(&id).expect("grant").pages = pages.clone();
+        reader.shared.get_mut(&id).expect("grant").pages = pages;
+        GRANTS.with(|grants| {
+            for root in [self.root(), reader.root()] {
+                if let Some(grant) = grants.get_mut(&(root, id)) {
+                    grant.pages = count;
+                }
+            }
+        });
+        Ok(added)
     }
 
     // This space is parked on another CR3. Its peer still owns the backing.

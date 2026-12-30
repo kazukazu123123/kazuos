@@ -26,13 +26,14 @@ pub const BOOT_CLOCK: u64 = 14;
 pub const SCANOUT: u64 = 0x4000_0000_0000 + (258 << 30);
 pub const WORK: u64 = 0x4000_0000_0000 + (259 << 30);
 mod apps;
-pub use apps::APPS;
+pub use apps::{APPS, SIZES};
 // Window IDs are monotonic desktop-chosen values, independent of image
 // indices and of the address a surface happens to occupy. Surfaces are
-// allocated dynamically in the shared region below at a 2 MiB stride and
+// allocated dynamically in the shared region below at a 4 MiB stride and
 // freed when the window closes, so concurrent windows are bounded by
-// physical memory (608 KiB of surface plus the compositor snapshot),
-// not by a fixed slot count in the address layout.
+// physical memory, not by a fixed slot count in the address layout. A
+// surface starts at the app's initial size and grows on resize up to
+// the maximum client size, so width and height clamp independently.
 pub const IPC_CAPACITY: usize = 16;
 pub const ALREADY_RUNNING: u64 = u64::MAX - 7;
 pub const fn process_data(bytes: u64, image: usize) -> u64 {
@@ -58,10 +59,17 @@ pub const START_SESSION: u64 = 18;
 pub const LOG_WRITE: u64 = 19;
 pub const MEM_ALLOC: u64 = 20;
 pub const MEM_FREE: u64 = 21;
-pub const SURFACE_PAGES: u64 = 152;
+pub const SURFACE_RESIZE: u64 = 22;
+pub const SURFACE_MAX_W: u64 = 1024;
+pub const SURFACE_MAX_H: u64 = 768;
+// Pages backing a w by h ARGB8888 surface.
+pub const fn surface_pages(w: u64, h: u64) -> u64 {
+    (w * h * 4).div_ceil(4096)
+}
+pub const SURFACE_MAX_PAGES: u64 = surface_pages(SURFACE_MAX_W, SURFACE_MAX_H);
 pub const SHARED_BASE: u64 = 0x4000_0020_0000;
 pub const SHARED_END: u64 = 0x4000_0000_0000 + (256 << 30);
-pub const SURFACE_STRIDE: u64 = 0x20_0000;
+pub const SURFACE_STRIDE: u64 = 0x40_0000;
 // Dynamic heap region above the shared surface region. MEM_ALLOC maps
 // private RW+NX pages here and MEM_FREE unmaps them. The region is
 // 1 GiB of address space per process, so physical memory is exhausted

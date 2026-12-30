@@ -5,8 +5,8 @@ use crate::{
 };
 use alloc::vec::Vec;
 use kazuos_abi::{
-    AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, INVALID, NO_PROCESS,
-    SURFACE_PAGES,
+    AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, INVALID, NO_PROCESS, SIZES,
+    SURFACE_MAX_H, SURFACE_MAX_W, SURFACE_RESIZE, surface_pages,
 };
 use kazuos_abi::{ALREADY_RUNNING, TASKMGR};
 
@@ -89,12 +89,17 @@ impl Session<'_> {
         let elf = archive::executable(archive_bytes(self.info), &path).ok_or("missing app")?;
         let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).ok_or("invalid ELF")?;
         let mut space = load(self.kernel, self.frames, &image, elf)?;
-        if let Err(e) = space.share(&mut self.desktop.space, self.frames, id, SURFACE_PAGES) {
+        // The surface starts at the app's initial size and grows on
+        // resize, so opening many windows costs their actual size,
+        // not the maximum window size.
+        let (w, h) = SIZES[app];
+        let pages = surface_pages(w as u64, h as u64);
+        if let Err(e) = space.share(&mut self.desktop.space, self.frames, id, pages) {
             space.release(self.frames);
             return Err(e);
         }
         let pid = self.next;
-        let bytes = space.owned_bytes() + SURFACE_PAGES * PAGE;
+        let bytes = space.owned_bytes() + pages * PAGE;
         let thread = interrupts::without_interrupts(|| {
             // The Child owns this CR3 until stop and join complete.
             let thread = unsafe { scheduler::spawn_user(space.root(), image.entry, END - 8, pid) }?;
@@ -124,6 +129,31 @@ impl Session<'_> {
                 log!("WARN", "launch {}: {}", APPS[arg as usize], e);
                 AGAIN
             }),
+            SURFACE_RESIZE => {
+                let (w, h) = (arg & 0xffff_ffff, arg >> 32);
+                if !(1..=SURFACE_MAX_W).contains(&w) || !(1..=SURFACE_MAX_H).contains(&h) {
+                    return INVALID;
+                }
+                let Some(pos) = self.children.iter().position(|c| c.id == id) else {
+                    return NO_PROCESS;
+                };
+                let child = &mut self.children[pos];
+                match child.process.space.grow_shared(
+                    &mut self.desktop.space,
+                    self.frames,
+                    id,
+                    surface_pages(w, h),
+                ) {
+                    Ok(added) => {
+                        scheduler::add_bytes_to(&child.process.thread, added * PAGE);
+                        0
+                    }
+                    Err(e) => {
+                        log!("WARN", "surface resize id={} {}x{}: {}", id, w, h, e);
+                        AGAIN
+                    }
+                }
+            }
             APP_TERMINATE if self.children.iter().any(|c| c.id == id && c.pid == arg) => {
                 let pos = self.children.iter().position(|c| c.id == id).unwrap();
                 let child = self.children.swap_remove(pos);

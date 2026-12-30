@@ -51,7 +51,8 @@ pub const STYLE_MOVABLE: u64 = 1 << 10;
 pub const STYLE_RESIZABLE: u64 = 1 << 11;
 
 // PAINT carries the current client size so a resized window can
-// redraw at its new dimensions within the fixed surface capacity.
+// redraw at its new dimensions. The kernel grows the surface to
+// fit before the compositor sends the new size.
 pub fn paint(w: i32, h: i32) -> u64 {
     PAINT | ((w as u16 as u64) << 8) | ((h as u16 as u64) << 24)
 }
@@ -66,7 +67,6 @@ pub const WHITE: u32 = 0xffffff;
 pub const INK: u32 = 0;
 pub const PANEL: u32 = 0xe8e8e8;
 pub const ACCENT: u32 = 0x2860c0;
-pub const SIZES: [(i32, i32); 4] = [(464, 304), (208, 222), (476, 318), (560, 272)];
 pub const TITLES: [&str; 4] = ["Notes", "Calculator", "Paint", "Task Manager"];
 
 pub fn pointer(x: i32, y: i32, b: u8) -> u64 {

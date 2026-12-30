@@ -1,2 +1,7 @@
 // Fixed initramfs catalog, shared with the host image builder. Indices are not PIDs.
 pub const APPS: [&str; 4] = ["notes", "calculator", "paint", "taskmgr"];
+// Initial client size per app, shared by the kernel surface
+// allocation, the compositor window, and the client runtime. The
+// host image builder includes this file for APPS only.
+#[allow(dead_code)]
+pub const SIZES: [(i32, i32); 4] = [(464, 304), (208, 222), (476, 318), (560, 272)];

@@ -291,6 +291,15 @@ pub fn pid() -> u64 {
 }
 // Keep the GET_PROCESS_INFO memory figure honest as the current process
 // grows and shrinks its dynamic heap.
+// Charge surface growth to the client that owns the window. The
+// compositor submits the request, so the current task is not the
+// one whose byte count changes.
+pub fn add_bytes_to(thread: &Thread, delta: u64) {
+    RUN.with(|s| {
+        let t = &mut s.slots[thread.0];
+        t.bytes = t.bytes.saturating_add(delta);
+    })
+}
 pub fn add_bytes(delta: i64) {
     RUN.with(|s| {
         let task = &mut s.slots[s.current];
