@@ -6,7 +6,6 @@ use crate::{
 use kazuos_abi::*;
 use kazuos_gui::{Canvas, GLYPH_H, Rect};
 
-const CW: usize = 12;
 const CH: usize = 16;
 const CURSOR_ROWS: [&[u8]; CH] = [
     b"o           ",
