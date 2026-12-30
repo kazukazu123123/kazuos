@@ -1,0 +1,6 @@
+[package]
+name = "kazuos_boot_protocol"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]

@@ -1,0 +1,4 @@
+[package]
+name = "kazuos_abi"
+version.workspace = true
+edition.workspace = true

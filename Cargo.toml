@@ -1,0 +1,28 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/bootloader",
+    "crates/kernel",
+    "crates/boot_protocol",
+    "crates/abi",
+    "crates/gui",
+    "crates/runtime",
+    "crates/image_format",
+    "apps/init",
+    "apps/desktop",
+    "apps/notes",
+    "apps/calculator",
+    "apps/paint",
+    "apps/taskmgr",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+lto = true

@@ -1,0 +1,194 @@
+use super::*;
+use crate::{
+    bsp::Cell,
+    sync::{Guard, Mutex, Semaphore},
+};
+use kazuos_abi::{
+    AGAIN, APPS, CLIENTS, DESKTOP, DESKTOP_SLOT, END_APP, INVALID, LAUNCH, NO_PROCESS,
+    SURFACE_PAGES,
+};
+use kazuos_abi::{ALREADY_RUNNING, TASKMGR};
+
+// Exactly one desktop thread can submit a request. The boot task owns
+// Frames and all process handles. Never pass pointers through the mailbox.
+static TASK_MANAGER: Mutex<()> = Mutex::new(());
+static READY: Semaphore = Semaphore::new(0);
+static REPLY: Semaphore = Semaphore::new(0);
+static REQUEST: Cell<Option<(u64, usize, u64)>> = Cell::new(None);
+static RESULT: Cell<u64> = Cell::new(0);
+
+pub fn request(op: u64, slot: u64, arg: u64) -> u64 {
+    if slot >= CLIENTS as u64 {
+        return INVALID;
+    }
+    REQUEST.with(|req| assert!(req.replace((op, slot as usize, arg)).is_none()));
+    READY.signal();
+    REPLY.wait();
+    RESULT.with(|result| *result)
+}
+
+pub fn desktop_exited() {
+    READY.signal()
+}
+
+struct Child {
+    pid: u64,
+    app: usize,
+    // Kernel-owned, released on reap, including fault and forced exit.
+    _singleton: Option<Guard<'static, ()>>,
+    process: Process,
+}
+impl Child {
+    fn stop(self, reader: &mut Space, frames: &mut Frames, slot: usize) {
+        scheduler::stop_client(&self.process.thread);
+        reader.revoke_grant(frames, slot);
+        let status = self.process.wait(frames);
+        log!(
+            "INFO",
+            "reap {} pid={} status={}",
+            APPS[self.app],
+            self.pid,
+            status
+        );
+    }
+}
+
+struct Session<'a> {
+    kernel: &'a Tables,
+    frames: &'a mut Frames,
+    info: &'a BootInfo,
+    desktop: Process,
+    children: Vec<Option<Child>>,
+    next: u64,
+}
+impl Session<'_> {
+    fn launch(&mut self, slot: usize, app: usize) -> Result<u64, &'static str> {
+        if app >= APPS.len() {
+            return Ok(INVALID);
+        }
+        let singleton = if app == TASKMGR {
+            let Some(guard) = TASK_MANAGER.try_lock() else {
+                return Ok(ALREADY_RUNNING);
+            };
+            Some(guard)
+        } else {
+            None
+        };
+        if (slot == TASKMGR) != (app == TASKMGR) {
+            return Ok(INVALID);
+        }
+        if self.children.get(slot).is_some_and(Option::is_some) || self.next > u32::MAX as u64 {
+            return Err("slot busy or PID exhausted");
+        }
+        let path = alloc::format!("bin/{}", APPS[app]);
+        let elf = archive::executable(archive_bytes(self.info), &path).ok_or("missing app")?;
+        let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).ok_or("invalid ELF")?;
+        let mut space = load(self.kernel, self.frames, &image, elf)?;
+        if let Err(e) = space.share(
+            &mut self.desktop.space,
+            self.frames,
+            slot as u64,
+            SURFACE_PAGES,
+        ) {
+            space.release(self.frames);
+            return Err(e);
+        }
+        let pid = self.next;
+        let bytes = space.owned_bytes() + SURFACE_PAGES * PAGE;
+        let thread = interrupts::without_interrupts(|| {
+            // The Child owns this CR3 until stop and join complete.
+            let thread = unsafe { scheduler::spawn_user(space.root(), image.entry, END - 8, pid) }?;
+            scheduler::describe(&thread, slot, app, bytes);
+            Some(thread)
+        });
+        let Some(thread) = thread else {
+            self.desktop.space.revoke_grant(self.frames, slot);
+            space.release(self.frames);
+            return Err("thread slots exhausted");
+        };
+        self.children.resize(slot + 1, None);
+        self.children[slot] = Some(Child {
+            pid,
+            app,
+            _singleton: singleton,
+            process: Process { space, thread },
+        });
+        self.next += 1;
+        log!("INFO", "launch {} pid={} bytes={}", path, pid, bytes);
+        Ok(pid)
+    }
+
+    fn serve(&mut self, op: u64, slot: usize, arg: u64) -> u64 {
+        match op {
+            LAUNCH => self.launch(slot, arg as usize).unwrap_or_else(|e| {
+                log!("WARN", "launch {}: {}", APPS[arg as usize], e);
+                AGAIN
+            }),
+            END_APP
+                if self
+                    .children
+                    .get(slot)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|c| c.pid == arg) =>
+            {
+                self.children[slot].take().unwrap().stop(
+                    &mut self.desktop.space,
+                    self.frames,
+                    slot,
+                );
+                0
+            }
+            END_APP => NO_PROCESS,
+            _ => INVALID,
+        }
+    }
+}
+
+pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) {
+    let before = frames.stats();
+    let elf = binary(info, "bin/desktop");
+    let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).expect("invalid desktop");
+    let mut space = load(kernel, frames, &image, elf).expect("load desktop");
+    space
+        .display(frames, &info.framebuffer)
+        .expect("desktop memory");
+    crate::devices::setup(info.framebuffer, info.clock);
+    let idle = frames.stats();
+    let desktop = interrupts::without_interrupts(|| {
+        let p = Process::start(space, image.entry, DESKTOP);
+        scheduler::describe(&p.thread, DESKTOP_SLOT, DESKTOP_SLOT, p.space.owned_bytes());
+        p
+    });
+    let mut session = Session {
+        kernel,
+        frames,
+        info,
+        desktop,
+        children: Vec::new(),
+        next: DESKTOP + 1,
+    };
+    loop {
+        READY.wait();
+        let Some((op, slot, arg)) = REQUEST.with(Option::take) else {
+            break;
+        };
+        let value = session.serve(op, slot, arg);
+        if session.children.iter().all(Option::is_none) {
+            assert_eq!(idle, session.frames.stats(), "app frame leak");
+        }
+        RESULT.with(|r| *r = value);
+        REPLY.signal();
+    }
+    for (slot, child) in session.children.into_iter().enumerate() {
+        if let Some(child) = child {
+            child.stop(&mut session.desktop.space, session.frames, slot)
+        }
+    }
+    let code = session.desktop.wait(session.frames);
+    assert_eq!(code, 0, "desktop failed");
+    assert_eq!(before, frames.stats(), "desktop memory leak");
+    log!(
+        "INFO",
+        "Ring 3: /dev/input/mouse and keyboard, GUI interaction + surface reap OK"
+    );
+}

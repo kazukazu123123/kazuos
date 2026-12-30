@@ -1,0 +1,21 @@
+[package]
+name = "kernel"
+version.workspace = true
+edition.workspace = true
+
+[features]
+selftest = []
+fault = ["selftest"]
+
+[[bin]]
+name = "kernel"
+test = false
+bench = false
+
+[dependencies]
+kazuos_image_format = { path = "../image_format" }
+kazuos_abi = { path = "../abi" }
+linked_list_allocator = "=0.10.6"
+font8x8 = { version = "=0.3.1", default-features = false, features = ["unicode"] }
+x86_64 = { version = "=0.15.5", default-features = false, features = ["instructions"] }
+kazuos_boot_protocol = { path = "../boot_protocol" }

@@ -1,0 +1,14 @@
+[package]
+name = "bootloader"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "bootloader"
+test = false
+bench = false
+
+[dependencies]
+kazuos_image_format = { path = "../image_format" }
+uefi = { version = "=0.42.0", features = ["alloc", "global_allocator", "panic_handler"] }
+kazuos_boot_protocol = { path = "../boot_protocol" }

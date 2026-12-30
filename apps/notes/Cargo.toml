@@ -1,0 +1,15 @@
+[package]
+name = "notes"
+edition.workspace = true
+version.workspace = true
+build = "../build.rs"
+
+[[bin]]
+name = "notes"
+test = false
+bench = false
+
+[dependencies]
+kazuos_abi = { path = "../../crates/abi" }
+kazuos_gui = { path = "../../crates/gui" }
+kazuos_runtime = { path = "../../crates/runtime", features = ["client"] }

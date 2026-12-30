@@ -1,0 +1,394 @@
+use crate::{
+    arch::{
+        self, interrupts,
+        paging::{RW, Tables},
+    },
+    bsp::Cell,
+    memory::Frames,
+    time,
+};
+use kazuos_boot_protocol::PAGE;
+// Boot worker and idle are reserved; init, desktop and every GUI client
+// receive a permanent thread slot lazily, so the thread count is unbounded.
+const RESERVED: usize = 2;
+const IDLE: usize = 1;
+const STACK: u64 = 64 * 1024;
+fn top(id: usize) -> u64 {
+    0xffff_b000_0000_0000 + (id as u64) * (STACK + PAGE)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Free,
+    Ready,
+    Sleep(u64),
+    Event(u64),
+    Waiting(usize),
+    Done,
+}
+#[derive(Clone, Copy)]
+struct Task {
+    saved: u64,
+    state: State,
+    entry: Option<fn()>,
+    root: u64,
+    status: u64,
+    pid: u64,
+    image: Option<usize>,
+    slot: usize,
+    bytes: u64,
+    ticks: u64,
+    inbox: crate::syscall::Inbox,
+    files: crate::devices::Files,
+}
+const EMPTY: Task = Task {
+    saved: 0,
+    state: State::Free,
+    entry: None,
+    root: 0,
+    status: 0,
+    pid: kazuos_abi::NO_PROCESS,
+    image: None,
+    slot: usize::MAX,
+    bytes: 0,
+    ticks: 0,
+    inbox: crate::syscall::Inbox::EMPTY,
+    files: crate::devices::Files::EMPTY,
+};
+struct Scheduler {
+    current: usize,
+    last_sample: u32,
+    slots: Vec<Task>,
+}
+static RUN: Cell<Scheduler> = Cell::new(Scheduler {
+    current: 0,
+    last_sample: 0,
+    slots: Vec::new(),
+});
+
+fn idle() {
+    loop {
+        arch::hlt()
+    }
+}
+
+pub fn init(pt: &'static mut Tables, frames: &'static mut Frames) {
+    arch::paging::publish(pt, frames);
+    // Map the permanent stacks for the reserved boot/idle slots only.
+    for id in 1..RESERVED {
+        stack(pt, frames, id);
+    }
+    RUN.with(|s| {
+        s.slots = (0..RESERVED).map(|_| EMPTY).collect();
+        s.last_sample = crate::hal::timer::sample();
+        s.slots[0].root = arch::paging::current_root();
+        s.slots[0].state = State::Ready;
+        s.slots[IDLE] = Task {
+            saved: unsafe { arch::initial(top(IDLE), idle) },
+            pid: kazuos_abi::IDLE_PID,
+            image: Some(kazuos_abi::IDLE_SLOT),
+            slot: kazuos_abi::IDLE_SLOT,
+            bytes: STACK,
+            state: State::Ready,
+            ..EMPTY
+        };
+    });
+}
+// A slot's stack is permanent, with an unmapped lower guard page.
+fn stack(pt: &mut Tables, frames: &mut Frames, id: usize) {
+    let start = top(id) - STACK;
+    assert!(pt.translate(start - PAGE).is_none());
+    for v in (start..top(id)).step_by(PAGE as usize) {
+        let p = frames.pin();
+        unsafe { pt.map(frames, v, p, RW, false) }
+    }
+}
+// The scheduler's own view of the kernel page tables and frames.
+unsafe fn take_kernel() -> (&'static mut Tables, &'static mut Frames) {
+    arch::paging::take()
+}
+
+pub fn schedule(saved: u64) -> u64 {
+    RUN.with(|s| {
+        if s.slots[IDLE].state == State::Free {
+            return saved;
+        }
+        s.account();
+        s.slots[s.current].saved = saved;
+        let now = time::now_ns();
+        for task in &mut s.slots {
+            if matches!(task.state, State::Sleep(deadline)|State::Event(deadline) if deadline<=now)
+            {
+                task.state = State::Ready
+            }
+        }
+        let n = s.slots.len();
+        let next = (1..n)
+            .map(|i| (s.current + i) % n)
+            .find(|&id| id != IDLE && s.slots[id].state == State::Ready)
+            .unwrap_or(IDLE);
+        let root = s.slots[next].root;
+        // Each address space shares the BSP stacks, descriptors and kernel image.
+        unsafe {
+            if next != 0 {
+                arch::kernel_stack(top(next))
+            }
+            arch::paging::switch(if root == 0 { s.slots[0].root } else { root });
+        }
+        s.current = next;
+        s.slots[next].saved
+    })
+}
+
+pub struct Thread(usize);
+pub fn spawn(entry: fn()) -> Option<Thread> {
+    let Some(id) = interrupts::without_interrupts(|| {
+        let mut s = RUN.take();
+        let id = s.slots.len();
+        let (pt, frames) = take_kernel();
+        s.slots.push(EMPTY);
+        stack(pt, frames, id);
+        RUN.set(s);
+        Some(id)
+    }) else {
+        return None;
+    };
+    RUN.with(|s| {
+        // Free slots have no suspended execution or outstanding thread handle.
+        let saved = unsafe { arch::initial(top(id), bootstrap) };
+        s.slots[id] = Task {
+            saved,
+            state: State::Ready,
+            entry: Some(entry),
+            ..EMPTY
+        };
+        Some(Thread(id))
+    })
+}
+
+/// The process retains its private mappings until join completes.
+pub unsafe fn spawn_user(root: u64, entry: u64, stack: u64, pid: u64) -> Option<Thread> {
+    let Some(id) = interrupts::without_interrupts(|| {
+        let mut s = RUN.take();
+        let id = s.slots.len();
+        let (pt, frames) = take_kernel();
+        s.slots.push(EMPTY);
+        stack(pt, frames, id);
+        RUN.set(s);
+        Some(id)
+    }) else {
+        return None;
+    };
+    RUN.with(|s| {
+        let saved = unsafe { arch::user_frame(top(id), entry, stack, pid) };
+        s.slots[id] = Task {
+            saved,
+            state: State::Ready,
+            root,
+            pid,
+            ..EMPTY
+        };
+        Some(Thread(id))
+    })
+}
+
+pub fn describe(thread: &Thread, slot: usize, image: usize, bytes: u64) {
+    RUN.with(|s| {
+        let t = &mut s.slots[thread.0];
+        t.slot = slot;
+        t.image = Some(image);
+        t.bytes = bytes;
+    })
+}
+impl Scheduler {
+    // Charge every slice, including sub-10ms work ending in WAIT or YIELD.
+    // The periodic LAPIC interrupt bounds the interval across PM timer wraps.
+    fn account(&mut self) {
+        let now = crate::hal::timer::sample();
+        let delta = crate::hal::timer::elapsed(self.last_sample, now);
+        self.last_sample = now;
+        let current = &mut self.slots[self.current];
+        current.ticks = current.ticks.saturating_add(u64::from(delta));
+    }
+}
+pub fn process_info(slot: usize) -> (u64, u64, u64, bool) {
+    RUN.with(|s| {
+        if !matches!(
+            s.slots[s.current].image,
+            Some(kazuos_abi::TASKMGR | kazuos_abi::DESKTOP_SLOT)
+        ) {
+            return (kazuos_abi::DENIED, 0, 0, false);
+        }
+        if slot == s.slots[s.current].slot {
+            s.account()
+        }
+        s.slots
+            .iter()
+            .find(|t| t.slot == slot && t.image.is_some() && t.state != State::Done)
+            .map_or((kazuos_abi::NO_PROCESS, 0, 0, false), |t| {
+                (
+                    t.pid,
+                    kazuos_abi::process_data(t.bytes, t.image.unwrap()),
+                    t.ticks,
+                    false,
+                )
+            })
+    })
+}
+
+// Ordinary GUI clients can suspend only at a completed trap boundary. They
+// never park with live kernel resources. The desktop itself is not cancellable.
+pub fn stop_client(thread: &Thread) {
+    RUN.with(|s| {
+        assert_ne!(thread.0, s.current);
+        let t = &mut s.slots[thread.0];
+        assert!(t.slot < kazuos_abi::CLIENTS);
+        assert!(matches!(
+            t.state,
+            State::Ready | State::Event(_) | State::Done
+        ));
+        t.state = State::Done;
+    })
+}
+
+pub fn files<R>(f: impl FnOnce(&mut crate::devices::Files) -> R) -> R {
+    RUN.with(|s| f(&mut s.slots[s.current].files))
+}
+pub fn wait_event(ns: u64) {
+    // Called from the syscall gate with IF clear. Check and suspend atomically.
+    RUN.with(|s| {
+        let task = &mut s.slots[s.current];
+        if task.inbox.empty()
+            && !(task.pid == kazuos_abi::DESKTOP && crate::input::front().is_some())
+        {
+            task.state = State::Event(time::now_ns().saturating_add(ns));
+        }
+    })
+}
+pub fn input_ready() {
+    RUN.with(|s| {
+        for t in &mut s.slots {
+            if t.pid == kazuos_abi::DESKTOP && matches!(t.state, State::Event(_)) {
+                t.state = State::Ready
+            }
+        }
+    })
+}
+pub fn pid() -> u64 {
+    RUN.with(|s| s.slots[s.current].pid)
+}
+pub fn send(to: u64, value: u64) -> u64 {
+    RUN.with(|s| {
+        let from = s.slots[s.current].pid;
+        if to == kazuos_abi::IDLE_PID || to == kazuos_abi::NO_PROCESS {
+            return kazuos_abi::NO_PROCESS;
+        }
+        let Some(target) = s
+            .slots
+            .iter_mut()
+            .find(|t| t.pid == to && t.state != State::Done)
+        else {
+            return kazuos_abi::NO_PROCESS;
+        };
+        if matches!(target.state, State::Event(_)) {
+            target.state = State::Ready
+        }
+        target.inbox.push(from, value)
+    })
+}
+pub fn recv() -> Option<(u64, u64)> {
+    RUN.with(|s| s.slots[s.current].inbox.pop())
+}
+
+pub fn terminate(status: u64) {
+    assert!(!interrupts::are_enabled());
+    let id = RUN.with(|s| {
+        let t = &mut s.slots[s.current];
+        t.state = State::Done;
+        t.status = status;
+        s.current
+    });
+    wake(id);
+    match pid() {
+        kazuos_abi::DESKTOP => crate::process::desktop_exited(),
+        kazuos_abi::INIT_PID => crate::process::init_exited(),
+        _ => {}
+    }
+}
+
+fn bootstrap() {
+    let entry = RUN.with(|s| s.slots[s.current].entry.take().unwrap());
+    entry();
+    interrupts::disable();
+    terminate(0);
+    arch::reschedule();
+    unreachable!()
+}
+pub fn join(thread: Thread) -> u64 {
+    interrupts::without_interrupts(|| {
+        while !RUN.with(|s| s.slots[thread.0].state == State::Done) {
+            park(thread.0)
+        }
+        RUN.with(|s| core::mem::replace(&mut s.slots[thread.0], EMPTY).status)
+    })
+}
+
+pub fn park(key: usize) {
+    assert!(
+        !interrupts::are_enabled(),
+        "wait check and park must be atomic"
+    );
+    RUN.with(|s| s.slots[s.current].state = State::Waiting(key));
+    arch::reschedule();
+}
+
+pub fn wake(key: usize) {
+    RUN.with(|s| {
+        if let Some(task) = s.slots.iter_mut().find(|t| t.state == State::Waiting(key)) {
+            task.state = State::Ready;
+        }
+    })
+}
+
+pub fn sleep(ns: u64) {
+    interrupts::without_interrupts(|| {
+        let deadline = time::now_ns().saturating_add(ns);
+        RUN.with(|s| s.slots[s.current].state = State::Sleep(deadline));
+        arch::reschedule()
+    })
+}
+
+pub fn verify() {
+    use core::sync::atomic::{AtomicU32, Ordering::SeqCst};
+    static PHASE: AtomicU32 = AtomicU32::new(0);
+    fn hog() {
+        PHASE.store(1, SeqCst);
+        let start = time::now_ns();
+        // Deliberately avoid yield: only timer preemption can run the peer.
+        while PHASE.load(SeqCst) == 1 {
+            assert!(time::now_ns() - start < 1_000_000_000, "missing preemption");
+            core::hint::spin_loop()
+        }
+    }
+    let (a, b) = interrupts::without_interrupts(|| {
+        (
+            spawn(hog).unwrap(),
+            spawn(|| {
+                while PHASE.load(SeqCst) == 0 {
+                    arch::reschedule()
+                }
+                assert_eq!(PHASE.swap(2, SeqCst), 1)
+            })
+            .unwrap(),
+        )
+    });
+    join(a);
+    join(b);
+    let start = time::now_ns();
+    sleep(15_000_000);
+    assert!(time::now_ns() - start >= 15_000_000);
+    log!(
+        "INFO",
+        "threads: timer preemption, sleep, join and guarded stacks OK"
+    );
+}

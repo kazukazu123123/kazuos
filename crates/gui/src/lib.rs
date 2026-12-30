@@ -1,0 +1,95 @@
+#![no_std]
+mod draw;
+mod font;
+pub use draw::*;
+
+// Small, allocation-free ASCII formatting for labels and numeric fields.
+pub struct Label<const N: usize> {
+    bytes: [u8; N],
+    len: usize,
+}
+impl<const N: usize> Label<N> {
+    pub fn format(args: core::fmt::Arguments<'_>) -> Self {
+        use core::fmt::Write;
+        let mut s = Self {
+            bytes: [0; N],
+            len: 0,
+        };
+        s.write_fmt(args).expect("label too long");
+        s
+    }
+    pub fn text(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap()
+    }
+}
+impl<const N: usize> core::fmt::Write for Label<N> {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let end = self.len + s.len();
+        if end > N {
+            return Err(core::fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+pub const COMMIT: u64 = 1;
+pub const PAINT: u64 = 2;
+pub const END_TASK: u64 = 3;
+pub const STOP: u64 = 4;
+pub const KEY: u64 = 5;
+pub const POINTER: u64 = 6;
+pub const WHITE: u32 = 0xffffff;
+pub const INK: u32 = 0;
+pub const PANEL: u32 = 0xe8e8e8;
+pub const ACCENT: u32 = 0x2860c0;
+pub const SIZES: [(i32, i32); 4] = [(464, 304), (208, 222), (476, 318), (560, 272)];
+pub const TITLES: [&str; 4] = ["Notes", "Calculator", "Paint", "Task Manager"];
+
+pub fn pointer(x: i32, y: i32, b: u8) -> u64 {
+    POINTER | ((x as u16 as u64) << 8) | ((y as u16 as u64) << 24) | ((b as u64) << 40)
+}
+pub fn coords(v: u64) -> (i32, i32, u8) {
+    (
+        (v >> 8) as u16 as i32,
+        (v >> 24) as u16 as i32,
+        (v >> 40) as u8,
+    )
+}
+pub fn key(code: u16, down: bool, shift: bool) -> u64 {
+    KEY | ((code as u64) << 8) | ((down as u64) << 24) | ((shift as u64) << 25)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect(pub i32, pub i32, pub i32, pub i32);
+impl Rect {
+    pub fn contains(self, x: i32, y: i32) -> bool {
+        x >= self.0 && x < self.0 + self.2 && y >= self.1 && y < self.1 + self.3
+    }
+}
+/// Fire only on release inside the control where the press began.
+#[derive(Default)]
+pub struct Button {
+    held: bool,
+    armed: bool,
+    pub pressed: bool,
+}
+impl Button {
+    pub fn update(&mut self, r: Rect, x: i32, y: i32, buttons: u8) -> bool {
+        let down = buttons & 1 != 0;
+        let inside = r.contains(x, y);
+        if down && !self.held {
+            self.armed = inside
+        }
+        let fire = self.held && !down && self.armed && inside;
+        self.held = down;
+        self.pressed = self.armed && down && inside;
+        fire
+    }
+}
+pub const ADVANCE: i32 = 8;
+pub const GLYPH_H: i32 = 14;
+pub fn width(s: &str) -> i32 {
+    s.len() as i32 * ADVANCE
+}

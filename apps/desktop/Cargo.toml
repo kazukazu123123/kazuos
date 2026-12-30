@@ -1,0 +1,18 @@
+[package]
+build = "../build.rs"
+name = "desktop"
+edition.workspace = true
+version.workspace = true
+
+[features]
+selftest = []
+
+[[bin]]
+name = "desktop"
+test = false
+bench = false
+
+[dependencies]
+kazuos_runtime = { path = "../../crates/runtime" }
+kazuos_gui = { path = "../../crates/gui" }
+kazuos_abi = { path = "../../crates/abi" }

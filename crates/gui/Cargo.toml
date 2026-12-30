@@ -1,0 +1,4 @@
+[package]
+name = "kazuos_gui"
+version.workspace = true
+edition.workspace = true

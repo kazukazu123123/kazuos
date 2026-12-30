@@ -1,0 +1,14 @@
+[package]
+name = "init"
+build = "../build.rs"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "init"
+test = false
+bench = false
+
+[dependencies]
+kazuos_runtime = { path = "../../crates/runtime" }
+kazuos_abi = { path = "../../crates/abi" }

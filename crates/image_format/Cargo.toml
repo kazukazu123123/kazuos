@@ -1,0 +1,7 @@
+[package]
+name = "kazuos_image_format"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+kazuos_boot_protocol = { path = "../boot_protocol" }

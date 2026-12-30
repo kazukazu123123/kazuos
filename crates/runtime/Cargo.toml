@@ -1,0 +1,11 @@
+[package]
+name = "kazuos_runtime"
+edition.workspace = true
+version.workspace = true
+
+[features]
+client = ["dep:kazuos_gui"]
+
+[dependencies]
+kazuos_abi = { path = "../abi" }
+kazuos_gui = { path = "../gui", optional = true }

@@ -1,0 +1,130 @@
+use super::{ADVANCE, GLYPH_H, Rect, font::FONT_7X14};
+pub struct Canvas<'a> {
+    pub px: &'a mut [u32],
+    pub w: i32,
+    pub h: i32,
+}
+
+pub fn blend(a: u32, b: u32, t: u32) -> u32 {
+    let t = t.min(256);
+    let rb = 0xff00ff;
+    ((((a & rb) * (256 - t) + (b & rb) * t) >> 8) & rb)
+        | ((((a & 0xff00) * (256 - t) + (b & 0xff00) * t) >> 8) & 0xff00)
+}
+impl<'a> Canvas<'a> {
+    pub fn new(px: &'a mut [u32], w: i32, h: i32) -> Self {
+        assert_eq!(px.len(), w as usize * h as usize);
+        Self { px, w, h }
+    }
+    pub fn pixel(&mut self, x: i32, y: i32, c: u32) {
+        if (0..self.w).contains(&x) && (0..self.h).contains(&y) {
+            self.px[(y * self.w + x) as usize] = c
+        }
+    }
+    pub fn tint(&mut self, x: i32, y: i32, c: u32, t: u32) {
+        if (0..self.w).contains(&x) && (0..self.h).contains(&y) {
+            let p = &mut self.px[(y * self.w + x) as usize];
+            *p = blend(*p, c, t)
+        }
+    }
+    pub fn rect(&mut self, r: Rect, c: u32) {
+        self.round(r, 0, c)
+    }
+    pub fn round(&mut self, r: Rect, radius: i32, c: u32) {
+        self.glass(r, radius, c, 256)
+    }
+    pub fn glass(&mut self, Rect(x, y, w, h): Rect, radius: i32, c: u32, alpha: u32) {
+        let radius = radius.min(w / 2).min(h / 2);
+        for row in y.max(0)..(y + h).min(self.h) {
+            let vertical = (row - y).min(y + h - 1 - row);
+            let mut inset = 0;
+            if vertical < radius {
+                let dy = radius - vertical - 1;
+                while (radius - inset) * (radius - inset) + dy * dy > radius * radius {
+                    inset += 1
+                }
+            }
+            let left = (x + inset).max(0);
+            let right = (x + w - inset).min(self.w);
+            if left >= right {
+                continue;
+            }
+            let i = row * self.w;
+            let span = &mut self.px[(i + left) as usize..(i + right) as usize];
+            if alpha == 256 {
+                span.fill(c)
+            } else {
+                for p in span {
+                    *p = blend(*p, c, alpha)
+                }
+            }
+        }
+    }
+    pub fn dot(&mut self, x: i32, y: i32, r: i32, c: u32) {
+        self.round(Rect(x - r, y - r, r * 2, r * 2), r, c)
+    }
+    pub fn line(&mut self, a: (i32, i32), b: (i32, i32), weight: i32, c: u32) {
+        let steps = (a.0 - b.0).abs().max((a.1 - b.1).abs()).max(1);
+        for j in 0..=steps {
+            let x = a.0 + (b.0 - a.0) * j / steps;
+            let y = a.1 + (b.1 - a.1) * j / steps;
+            self.rect(Rect(x, y, weight, weight), c)
+        }
+    }
+    pub fn text(&mut self, mut x: i32, y: i32, c: u32, s: &str) {
+        for ch in s.bytes() {
+            if (32..=126).contains(&ch) {
+                let base = (ch - 32) as usize * GLYPH_H as usize;
+                for row in 0..GLYPH_H {
+                    let bits = FONT_7X14[base + row as usize];
+                    for col in 0..7 {
+                        if bits & (0x80 >> col) != 0 {
+                            self.pixel(x + col, y + row, c)
+                        }
+                    }
+                }
+            }
+            x += ADVANCE;
+        }
+    }
+    pub fn framed(&mut self, Rect(x, y, w, h): Rect, border: u32, face: u32) {
+        self.rect(Rect(x, y, w, h), border);
+        self.rect(Rect(x + 1, y + 1, w - 2, h - 2), face);
+    }
+    // The client controls use the palette from legacy runtime/gui_ui.rs.
+    pub fn button(&mut self, r: Rect, label: &str, pressed: bool) {
+        self.framed(r, 0x5fa5dc, if pressed { 0x376491 } else { 0x2d3746 });
+        self.text(r.0 + 8, r.1 + (r.3 - GLYPH_H) / 2, 0xebf0f5, label);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn legacy_glyphs_and_button_capture() {
+        assert_eq!(FONT_7X14.len(), 95 * GLYPH_H as usize);
+        let mut pixels = [0; 16 * 14];
+        Canvas::new(&mut pixels, 16, 14).text(0, 0, 1, "A~");
+        assert_eq!(pixels[2 * 16 + 3], 1);
+        assert_eq!(pixels[3 * 16 + 8 + 1], 1);
+        let r = Rect(20, 10, 40, 16);
+        let mut b = crate::Button::default();
+        for (x, buttons) in [(0, 1), (24, 1), (24, 0), (24, 1), (60, 0), (24, 1)] {
+            assert!(!b.update(r, x, 15, buttons));
+        }
+        assert!(b.pressed);
+        assert!(b.update(r, 24, 15, 0));
+        assert!(!b.pressed)
+    }
+    #[test]
+    fn clipping_and_blending() {
+        let mut pixels = [0; 100];
+        let mut c = Canvas::new(&mut pixels, 10, 10);
+        c.round(Rect(-6, -6, 9, 9), 2, 0x112233);
+        c.rect(Rect(13, 0, 2, 3), 1);
+        assert_eq!(c.px[0], 0x112233);
+        assert_eq!(c.px[4], 0);
+        assert_eq!(blend(0, 0xffffff, 128), 0x7f7f7f);
+    }
+}

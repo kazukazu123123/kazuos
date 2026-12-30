@@ -1,0 +1,15 @@
+[package]
+name = "paint"
+edition.workspace = true
+version.workspace = true
+build = "../build.rs"
+
+[[bin]]
+name = "paint"
+test = false
+bench = false
+
+[dependencies]
+kazuos_abi = { path = "../../crates/abi" }
+kazuos_gui = { path = "../../crates/gui" }
+kazuos_runtime = { path = "../../crates/runtime", features = ["client"] }
