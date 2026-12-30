@@ -4,9 +4,7 @@ use alloc::{
     rc::Rc,
     vec::Vec,
 };
-use kazuos_abi::{SHARED_BASE, SLOT_SIZE};
-
-
+use kazuos_abi::{SHARED_BASE, SLOT_SIZE, SURFACE_SLOTS};
 
 pub const BASE: u64 = 0x4000_0000_0000;
 pub const END: u64 = BASE + 512 * PAGE;
@@ -50,9 +48,10 @@ pub fn copy_path(start: u64, len: u64, out: &mut [u8; 64]) -> Option<&[u8]> {
     Some(result)
 }
 pub fn grant(index: u64) -> Option<(u64, u64)> {
-    if index >= SLOTS {
+    if index >= SURFACE_SLOTS as u64 {
         return None;
     }
+    // The bound above keeps this inside the shared region of the layout.
     let base = SHARED_BASE + index * SLOT_SIZE;
     let first = user_page(base)?;
     let pages = (0..512)
@@ -170,30 +169,35 @@ impl Space {
         frames: &mut Frames,
         index: u64,
         count: u64,
+        cache: bool,
     ) -> Result<(), &'static str> {
-        if !(1..=512).contains(&count) {
+        if !(1..=512).contains(&count) || index >= SURFACE_SLOTS as u64 {
             return Err("invalid grant");
         }
         let slot = index as usize;
         if self.shared.contains_key(&index) || reader.shared.contains_key(&index) {
             return Err("grant already exists");
         }
-        let mut backing = Vec::new();
-        for i in 0..count {
-            // The desktop's snapshot cache pages for this slot are mapped on
-            // first use instead of being reserved up front.
-            if i < kazuos_abi::SURFACE_PAGES && !self.cache.contains(&index) {
+        if cache && !reader.cache.contains(&index) {
+            // The reader's snapshot cache pages for this slot are mapped on
+            // first use instead of being reserved up front, and stay mapped
+            // for reuse after the client closes. A private stable snapshot
+            // keeps client writes out of the scene.
+            for i in 0..kazuos_abi::SURFACE_PAGES {
                 let page = frames.alloc().ok_or("cache OOM")?;
-                self.pages.push(page);
-                // A private stable snapshot keeps client writes out of the scene.
+                reader.pages.push(page);
                 unsafe { (page as *mut u8).write_bytes(0, PAGE as usize) }
-                self.extra(
+                reader.extra(
                     frames,
                     kazuos_abi::CACHE + index * SLOT_SIZE + i * PAGE,
                     page,
                     RW,
                 )?;
             }
+            reader.cache.insert(index);
+        }
+        let mut backing = Vec::new();
+        for _ in 0..count {
             let Some(p) = frames.alloc() else {
                 for page in backing {
                     frames.free(page)?
@@ -205,7 +209,6 @@ impl Space {
             backing.push(p);
         }
         let pages = Rc::new(backing);
-        self.cache.insert(index);
         self.shared.insert(index, pages.clone());
         let base = SHARED_BASE + index * SLOT_SIZE;
         for (i, &p) in pages.iter().enumerate() {
@@ -256,6 +259,11 @@ impl Space {
         frames.free(table).expect("reader table free");
     }
 
+    pub fn cache_pages(&self) -> usize {
+        // Surface pages plus one leaf table per cached slot.
+        self.cache.len() * (kazuos_abi::SURFACE_PAGES as usize + 1)
+    }
+
     pub fn owned_bytes(&self) -> u64 {
         self.pages.len() as u64 * PAGE
     }
@@ -288,8 +296,8 @@ impl Space {
         if scratch > kazuos_abi::CACHE - kazuos_abi::WORK {
             return Err("display scratch too large");
         }
-        // Snapshot caches are mapped lazily at first grant, so an unbounded
-        // slot space costs nothing until a window actually exists.
+        // Snapshot caches are mapped lazily at first grant, so unused
+        // surface slots cost nothing until a window actually exists.
         for off in (0..scratch).step_by(PAGE as usize) {
             let p = frames.alloc().ok_or("compositor OOM")?;
             self.pages.push(p);

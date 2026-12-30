@@ -6,9 +6,17 @@ use kazuos_gui::{COMMIT, Canvas, SIZES, STOP};
 pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {
     let (w, h) = SIZES[index];
     // The image index determines layout, not the surface assigned to this instance.
-    let mut grants = (0..CLIENTS).filter(|&i| call(BUFFER, i as u64, 0).0 == 0);
-    let slot = grants.next().expect("missing surface");
-    assert!(grants.next().is_none());
+    // The writable grant is this instance's surface; every other slot is
+    // either unmapped or the compositor's read-only view. The scan is
+    // bounded by the address layout, not by a window count.
+    let mut found = None;
+    for i in 0..SURFACE_SLOTS {
+        let (status, _, writable) = call(BUFFER, i as u64, 0);
+        if status == 0 && writable == 1 {
+            assert!(found.replace(i).is_none(), "multiple surfaces");
+        }
+    }
+    let slot = found.expect("missing surface");
     let base = grant(slot, true);
     assert_eq!(
         call(OPEN, MOUSE.as_ptr() as u64, MOUSE.len() as u64).0,

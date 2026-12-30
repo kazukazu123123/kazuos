@@ -3,9 +3,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use kazuos_gui::*;
 
-// The launcher occupies the slot one past the last client slot; the window
-// count is unbounded, so nothing fixed follows it.
-pub const LAUNCHER: usize = kazuos_abi::CLIENTS;
+// The launcher uses a desktop-local ID one past the last surface slot, so
+// it can never collide with a client window ID.
+pub const LAUNCHER: usize = kazuos_abi::SURFACE_SLOTS;
 pub const BORDER: i32 = 4;
 pub const TITLE: i32 = 28;
 pub const TASKBAR: i32 = 40;
@@ -144,16 +144,15 @@ impl Tasks {
         self.ids.len()
     }
     pub fn reveal(&mut self, i: usize) {
-        self.page = self.ids[..self.len].iter().position(|&id| id == i).unwrap() / self.per_page;
+        self.page = self.ids.iter().position(|&id| id == i).unwrap() / self.per_page;
     }
     pub fn close(&mut self, i: usize) {
-        let pos = self.ids[..self.len].iter().position(|&id| id == i).unwrap();
-        self.ids[pos..self.len].rotate_left(1);
-        self.len -= 1;
-        self.page = self.page.min((self.len - 1) / self.per_page);
+        let pos = self.ids.iter().position(|&id| id == i).unwrap();
+        self.ids.remove(pos);
+        self.page = self.page.min((self.len() - 1) / self.per_page);
     }
     fn buttons(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
-        self.ids[..self.len]
+        self.ids[..]
             .iter()
             .skip(self.page * self.per_page)
             .take(self.per_page)
@@ -166,11 +165,11 @@ impl Tasks {
             })
     }
     pub fn click(&mut self, x: i32, y: i32) -> Option<usize> {
-        if self.len > self.per_page && (self.pager_x..self.pager_x + PAGER).contains(&x) {
+        if self.len() > self.per_page && (self.pager_x..self.pager_x + PAGER).contains(&x) {
             if y < self.top + TASKBAR / 2 {
                 self.page = self.page.saturating_sub(1)
             } else {
-                self.page = (self.page + 1).min((self.len - 1) / self.per_page)
+                self.page = (self.page + 1).min((self.len() - 1) / self.per_page)
             }
             return None;
         }
@@ -195,14 +194,14 @@ impl Tasks {
                 title(id).text(),
             );
         }
-        if self.len > self.per_page {
+        if self.len() > self.per_page {
             let x = self.pager_x + (PAGER - ADVANCE) / 2;
             let color = |enabled| if enabled { WHITE } else { 0x5a6676 };
             c.text(x, self.top + 4, color(self.page > 0), "^");
             c.text(
                 x,
                 self.top + TASKBAR - GLYPH_H - 4,
-                color(self.page < (self.len - 1) / self.per_page),
+                color(self.page < (self.len() - 1) / self.per_page),
                 "v",
             );
         }

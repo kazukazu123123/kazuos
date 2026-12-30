@@ -37,15 +37,18 @@ pub fn current_root() -> u64 {
 }
 
 // Kernel page tables and frames, published after init for late stack growth.
-// Only the BSP edits them, and it never holds two live references.
-static mut TABLES: Option<&'static mut Tables> = None;
-static mut FRAMES: Option<&'static mut Frames> = None;
-pub unsafe fn publish(tables: &'static mut Tables, frames: &'static mut Frames) {
-    TABLES = Some(tables);
-    FRAMES = Some(frames);
+// The owners live in the boot task for the whole session. Only the BSP
+// edits them, and it never holds two live references at once.
+static mut TABLES: *mut Tables = core::ptr::null_mut();
+static mut FRAMES: *mut Frames = core::ptr::null_mut();
+pub unsafe fn publish(tables: *mut Tables, frames: *mut Frames) {
+    unsafe {
+        TABLES = tables;
+        FRAMES = frames;
+    }
 }
 pub unsafe fn take() -> (&'static mut Tables, &'static mut Frames) {
-    unsafe { (TABLES.as_mut().unwrap(), FRAMES.as_mut().unwrap()) }
+    unsafe { (&mut *TABLES, &mut *FRAMES) }
 }
 /// The root must share the entire supervisor map and outlive the scheduled thread.
 pub unsafe fn switch(root: u64) {

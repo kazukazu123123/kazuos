@@ -7,6 +7,7 @@ use crate::{
     memory::Frames,
     time,
 };
+use alloc::vec::Vec;
 use kazuos_boot_protocol::PAGE;
 // Boot worker and idle are reserved; init, desktop and every GUI client
 // receive a permanent thread slot lazily, so the thread count is unbounded.
@@ -35,7 +36,7 @@ struct Task {
     status: u64,
     pid: u64,
     image: Option<usize>,
-    slot: usize,
+    slot: Option<usize>,
     bytes: u64,
     ticks: u64,
     inbox: crate::syscall::Inbox,
@@ -49,7 +50,7 @@ const EMPTY: Task = Task {
     status: 0,
     pid: kazuos_abi::NO_PROCESS,
     image: None,
-    slot: usize::MAX,
+    slot: None,
     bytes: 0,
     ticks: 0,
     inbox: crate::syscall::Inbox::EMPTY,
@@ -72,8 +73,8 @@ fn idle() {
     }
 }
 
-pub fn init(pt: &'static mut Tables, frames: &'static mut Frames) {
-    arch::paging::publish(pt, frames);
+pub fn init(pt: &mut Tables, frames: &mut Frames) {
+    unsafe { arch::paging::publish(pt, frames) };
     // Map the permanent stacks for the reserved boot/idle slots only.
     for id in 1..RESERVED {
         stack(pt, frames, id);
@@ -86,8 +87,8 @@ pub fn init(pt: &'static mut Tables, frames: &'static mut Frames) {
         s.slots[IDLE] = Task {
             saved: unsafe { arch::initial(top(IDLE), idle) },
             pid: kazuos_abi::IDLE_PID,
-            image: Some(kazuos_abi::IDLE_SLOT),
-            slot: kazuos_abi::IDLE_SLOT,
+            image: Some(kazuos_abi::IDLE_IMAGE),
+            slot: None,
             bytes: STACK,
             state: State::Ready,
             ..EMPTY
@@ -105,12 +106,13 @@ fn stack(pt: &mut Tables, frames: &mut Frames, id: usize) {
 }
 // The scheduler's own view of the kernel page tables and frames.
 unsafe fn take_kernel() -> (&'static mut Tables, &'static mut Frames) {
-    arch::paging::take()
+    unsafe { arch::paging::take() }
 }
 
 pub fn schedule(saved: u64) -> u64 {
     RUN.with(|s| {
-        if s.slots[IDLE].state == State::Free {
+        // The timer can fire before init has created the reserved slots.
+        if s.slots.len() <= IDLE || s.slots[IDLE].state == State::Free {
             return saved;
         }
         s.account();
@@ -142,19 +144,18 @@ pub fn schedule(saved: u64) -> u64 {
 
 pub struct Thread(usize);
 pub fn spawn(entry: fn()) -> Option<Thread> {
-    let Some(id) = interrupts::without_interrupts(|| {
-        let mut s = RUN.take();
+    let id = RUN.with(|s| {
         let id = s.slots.len();
-        let (pt, frames) = take_kernel();
         s.slots.push(EMPTY);
+        id
+    });
+    // Map the permanent stack before the task becomes Ready. The boot
+    // task owns the kernel tables and frames for the whole session.
+    interrupts::without_interrupts(|| {
+        let (pt, frames) = unsafe { take_kernel() };
         stack(pt, frames, id);
-        RUN.set(s);
-        Some(id)
-    }) else {
-        return None;
-    };
+    });
     RUN.with(|s| {
-        // Free slots have no suspended execution or outstanding thread handle.
         let saved = unsafe { arch::initial(top(id), bootstrap) };
         s.slots[id] = Task {
             saved,
@@ -167,20 +168,18 @@ pub fn spawn(entry: fn()) -> Option<Thread> {
 }
 
 /// The process retains its private mappings until join completes.
-pub unsafe fn spawn_user(root: u64, entry: u64, stack: u64, pid: u64) -> Option<Thread> {
-    let Some(id) = interrupts::without_interrupts(|| {
-        let mut s = RUN.take();
+pub unsafe fn spawn_user(root: u64, entry: u64, user_stack: u64, pid: u64) -> Option<Thread> {
+    let id = RUN.with(|s| {
         let id = s.slots.len();
-        let (pt, frames) = take_kernel();
         s.slots.push(EMPTY);
+        id
+    });
+    interrupts::without_interrupts(|| {
+        let (pt, frames) = unsafe { take_kernel() };
         stack(pt, frames, id);
-        RUN.set(s);
-        Some(id)
-    }) else {
-        return None;
-    };
+    });
     RUN.with(|s| {
-        let saved = unsafe { arch::user_frame(top(id), entry, stack, pid) };
+        let saved = unsafe { arch::user_frame(top(id), entry, user_stack, pid) };
         s.slots[id] = Task {
             saved,
             state: State::Ready,
@@ -192,7 +191,7 @@ pub unsafe fn spawn_user(root: u64, entry: u64, stack: u64, pid: u64) -> Option<
     })
 }
 
-pub fn describe(thread: &Thread, slot: usize, image: usize, bytes: u64) {
+pub fn describe(thread: &Thread, slot: Option<usize>, image: usize, bytes: u64) {
     RUN.with(|s| {
         let t = &mut s.slots[thread.0];
         t.slot = slot;
@@ -211,28 +210,31 @@ impl Scheduler {
         current.ticks = current.ticks.saturating_add(u64::from(delta));
     }
 }
-pub fn process_info(slot: usize) -> (u64, u64, u64, bool) {
+// PROCESS_INFO enumerates live described processes by index, in spawn
+// order. Enumeration ends at the first index with no process, so callers
+// never need a fixed process count.
+pub fn process_info(index: usize) -> (u64, u64, u64, bool) {
     RUN.with(|s| {
         if !matches!(
             s.slots[s.current].image,
-            Some(kazuos_abi::TASKMGR | kazuos_abi::DESKTOP_SLOT)
+            Some(kazuos_abi::TASKMGR | kazuos_abi::DESKTOP_IMAGE)
         ) {
             return (kazuos_abi::DENIED, 0, 0, false);
         }
-        if slot == s.slots[s.current].slot {
+        let Some(t) = s
+            .slots
+            .iter()
+            .filter(|t| t.image.is_some() && t.state != State::Done)
+            .nth(index)
+        else {
+            return (kazuos_abi::NO_PROCESS, 0, 0, false);
+        };
+        let (pid, bytes, image) = (t.pid, t.bytes, t.image.unwrap());
+        if pid == s.slots[s.current].pid {
             s.account()
         }
-        s.slots
-            .iter()
-            .find(|t| t.slot == slot && t.image.is_some() && t.state != State::Done)
-            .map_or((kazuos_abi::NO_PROCESS, 0, 0, false), |t| {
-                (
-                    t.pid,
-                    kazuos_abi::process_data(t.bytes, t.image.unwrap()),
-                    t.ticks,
-                    false,
-                )
-            })
+        let ticks = s.slots.iter().find(|t| t.pid == pid).map_or(0, |t| t.ticks);
+        (pid, kazuos_abi::process_data(bytes, image), ticks, false)
     })
 }
 
@@ -242,7 +244,7 @@ pub fn stop_client(thread: &Thread) {
     RUN.with(|s| {
         assert_ne!(thread.0, s.current);
         let t = &mut s.slots[thread.0];
-        assert!(t.slot < kazuos_abi::CLIENTS);
+        assert!(t.slot.is_some_and(|slot| slot < kazuos_abi::SURFACE_SLOTS));
         assert!(matches!(
             t.state,
             State::Ready | State::Event(_) | State::Done

@@ -1,9 +1,10 @@
-use crate::shell::{self, BORDER, COUNT, LAUNCHER, TASKBAR, TITLE, Tasks};
+use crate::shell::{self, BORDER, LAUNCHER, TASKBAR, TITLE, Tasks};
 use crate::{
     input::Input,
     os::{self, call},
     screen::Screen,
 };
+use alloc::vec::Vec;
 use kazuos_abi::*;
 use kazuos_gui::*;
 
@@ -11,8 +12,12 @@ use kazuos_gui::*;
 mod checks;
 const QUEUE: usize = 64;
 struct Window {
+    // The surface slot doubles as the stable window ID while it is open.
+    id: usize,
     pid: u64,
     app: usize,
+    bounds: Rect,
+    visible: bool,
     busy: bool,
     source: *const u32,
     snapshot: &'static mut [u32],
@@ -74,10 +79,9 @@ impl Window {
 }
 
 pub struct Manager {
-    windows: [Window; CLIENTS],
-    bounds: [Rect; COUNT],
-    visible: [bool; COUNT],
-    order: [usize; COUNT],
+    windows: Vec<Window>,
+    launcher: Rect,
+    order: Vec<usize>,
     focus: Option<usize>,
     tasks: Tasks,
     cascade: i32,
@@ -93,35 +97,13 @@ pub struct Manager {
 }
 impl Manager {
     pub fn new(s: &Screen) -> Self {
-        let windows = core::array::from_fn(|i| {
-            assert_eq!(call(BUFFER, i as u64, 0).0, DENIED);
-            let start = (CACHE + i as u64 * SLOT_SIZE) as *mut u32;
-            let capacity = (SURFACE_PAGES * 4096 / 4) as usize;
-            // Private, nonoverlapping cache slots mapped only for the compositor.
-            let snapshot = unsafe { core::slice::from_raw_parts_mut(start, capacity) };
-            Window {
-                pid: 0,
-                app: 0,
-                busy: false,
-                source: core::ptr::null(),
-                snapshot,
-                queue: [0; QUEUE],
-                head: 0,
-                len: 0,
-            }
-        });
-        let mut bounds = [Rect(0, 0, 0, 0); COUNT];
-        bounds[LAUNCHER] = Rect((s.w as i32 - 240) / 2, (s.h as i32 - 200) / 2, 240, 200);
-        let mut visible = [false; COUNT];
-        visible[LAUNCHER] = true;
         Self {
-            windows,
-            bounds,
-            visible,
+            windows: Vec::new(),
+            launcher: Rect((s.w as i32 - 240) / 2, (s.h as i32 - 200) / 2, 240, 200),
+            order: alloc::vec![LAUNCHER],
             focus: Some(LAUNCHER),
             tasks: Tasks::new(s.w as i32, s.h as i32),
             cascade: 0,
-            order: core::array::from_fn(|i| i),
             armed: None,
             pressed: None,
             drag: None,
@@ -133,27 +115,52 @@ impl Manager {
             error: None,
         }
     }
+    fn win(&self, id: usize) -> Option<&Window> {
+        self.windows.iter().find(|w| w.id == id)
+    }
+    fn win_mut(&mut self, id: usize) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|w| w.id == id)
+    }
+    fn bounds(&self, id: usize) -> Rect {
+        if id == LAUNCHER {
+            self.launcher
+        } else {
+            self.win(id).unwrap().bounds
+        }
+    }
+    fn visible(&self, id: usize) -> bool {
+        id == LAUNCHER || self.win(id).is_some_and(|w| w.visible)
+    }
     pub fn replies(&mut self) -> bool {
         let mut changed = false;
         while let Some((pid, msg)) = os::receive() {
-            let Some(i) = self.windows.iter().position(|w| w.pid == pid && pid != 0) else {
+            let Some(i) = self
+                .windows
+                .iter()
+                .find(|w| w.pid == pid && pid != 0)
+                .map(|w| w.id)
+            else {
                 // A reply queued before close must not touch a new occupant's mapping.
                 continue;
             };
-            if i == TASKMGR && msg & 255 == END_TASK {
+            if self.win(i).unwrap().app == TASKMGR && msg & 255 == END_TASK {
                 let target = msg >> 8;
                 if target != 0
-                    && let Some(id) = self.windows.iter().position(|w| w.pid == target)
-                    && id != TASKMGR
+                    && let Some(id) = self
+                        .windows
+                        .iter()
+                        .find(|w| w.pid == target && w.app != TASKMGR)
+                        .map(|w| w.id)
                 {
                     self.hide(id, true);
                     changed = true;
                 }
                 continue;
             }
-            if msg == COMMIT && self.windows[i].busy {
-                self.windows[i].commit();
-                changed |= self.visible[i];
+            if msg == COMMIT && self.win(i).unwrap().busy {
+                let visible = self.visible(i);
+                self.win_mut(i).unwrap().commit();
+                changed |= visible;
             }
         }
         for w in &mut self.windows {
@@ -162,16 +169,32 @@ impl Manager {
         changed
     }
     pub fn tick(&mut self) -> bool {
-        let mut changed = false;
-        for i in 0..CLIENTS {
-            let pid = self.windows[i].pid;
-            if pid != 0 && call(PROCESS_INFO, i as u64, 0).0 != pid {
-                self.hide(i, true);
-                changed = true;
+        // Enumerate live processes once; windows whose PID is gone crashed
+        // or exited without a close request.
+        let mut live = alloc::vec::Vec::new();
+        for index in 0.. {
+            let pid = call(PROCESS_INFO, index, 0).0;
+            if pid == NO_PROCESS {
+                break;
             }
+            live.push(pid);
         }
-        if self.visible[TASKMGR] {
-            self.windows[TASKMGR].enqueue(PAINT)
+        let gone: Vec<usize> = self
+            .windows
+            .iter()
+            .filter(|w| !live.contains(&w.pid))
+            .map(|w| w.id)
+            .collect();
+        let changed = !gone.is_empty();
+        for id in gone {
+            self.hide(id, true);
+        }
+        if let Some(w) = self
+            .windows
+            .iter_mut()
+            .find(|w| w.app == TASKMGR && w.visible)
+        {
+            w.enqueue(PAINT)
         }
         changed
     }
@@ -183,11 +206,11 @@ impl Manager {
         if id == LAUNCHER {
             return Label::format(format_args!("KazuOS"));
         }
-        let w = &self.windows[id];
+        let w = self.win(id).unwrap();
         if self
             .windows
             .iter()
-            .any(|other| other.pid != 0 && other.pid != w.pid && other.app == w.app)
+            .any(|other| other.pid != w.pid && other.app == w.app)
         {
             Label::format(format_args!("{} #{}", TITLES[w.app], w.pid))
         } else {
@@ -196,50 +219,69 @@ impl Manager {
     }
     fn launch(&mut self, app: usize, s: &Screen) {
         self.error = None;
-        let i = if app == TASKMGR {
-            if self.windows[TASKMGR].pid != 0 {
-                self.raise(TASKMGR);
-                self.windows[TASKMGR].enqueue(PAINT);
-                return;
-            }
-            TASKMGR
-        } else if self.windows[app].pid == 0 {
-            app
-        } else if let Some(i) = (0..CLIENTS).find(|&i| i != TASKMGR && self.windows[i].pid == 0) {
-            i
-        } else {
+        if app == TASKMGR
+            && let Some(id) = self.windows.iter().find(|w| w.app == TASKMGR).map(|w| w.id)
+        {
+            self.raise(id);
+            self.win_mut(id).unwrap().enqueue(PAINT);
+            return;
+        }
+        // Allocate the lowest free surface slot. Slots are reused after a
+        // window closes, so only concurrent windows consume the layout.
+        let Some(id) = (0..SURFACE_SLOTS).find(|id| self.win(*id).is_none()) else {
             self.error = Some("Window limit reached");
             self.raise(LAUNCHER);
             return;
         };
-        let pid = call(LAUNCH, i as u64, app as u64).0;
+        let pid = call(LAUNCH, id as u64, app as u64).0;
         if !(DESKTOP + 1..=u32::MAX as u64).contains(&pid) {
             self.error = Some("Cannot start application");
             self.raise(LAUNCHER);
             return;
         }
-        let win = &mut self.windows[i];
         let (w, h) = SIZES[app];
-        assert!((w * h) as usize <= win.snapshot.len());
-        win.app = app;
-        win.pid = pid;
-        win.source = os::grant(i, false);
-        win.snapshot[..(w * h) as usize].fill(PANEL);
+        let capacity = (SURFACE_PAGES * 4096 / 4) as usize;
+        assert!((w * h) as usize <= capacity);
+        // Private, nonoverlapping cache slot mapped only for the compositor
+        // by the kernel at grant time.
+        let snapshot = unsafe {
+            core::slice::from_raw_parts_mut((CACHE + id as u64 * SLOT_SIZE) as *mut u32, capacity)
+        };
+        snapshot[..(w * h) as usize].fill(PANEL);
+        let (fw, fh) = (w + 2 * BORDER, h + TITLE + BORDER);
+        let off = self.cascade * 24;
+        self.cascade = (self.cascade + 1) % 16;
+        let mut win = Window {
+            id,
+            pid,
+            app,
+            bounds: Rect(
+                (150 + off).min(s.w as i32 - fw),
+                (80 + off).min(s.h as i32 - TASKBAR - fh),
+                fw,
+                fh,
+            ),
+            visible: false,
+            busy: false,
+            source: os::grant(id, false),
+            snapshot,
+            queue: [0; QUEUE],
+            head: 0,
+            len: 0,
+        };
         win.enqueue(PAINT);
         win.dispatch();
-        let (w, h) = (w + 2 * BORDER, h + TITLE + BORDER);
-        let off = self.cascade * 24;
-        self.cascade = (self.cascade + 1) % CLIENTS as i32;
-        self.bounds[i] = Rect(
-            (150 + off).min(s.w as i32 - w),
-            (80 + off).min(s.h as i32 - TASKBAR - h),
-            w,
-            h,
-        );
-        self.tasks.open(i);
-        self.raise(i);
-        if i != TASKMGR && self.visible[TASKMGR] {
-            self.windows[TASKMGR].enqueue(PAINT)
+        self.windows.push(win);
+        self.order.push(id);
+        self.tasks.open(id);
+        self.raise(id);
+        if app != TASKMGR
+            && let Some(w) = self
+                .windows
+                .iter_mut()
+                .find(|w| w.app == TASKMGR && w.visible)
+        {
+            w.enqueue(PAINT)
         }
     }
     fn raise(&mut self, i: usize) {
@@ -247,31 +289,37 @@ impl Manager {
         self.order[z..].rotate_left(1);
         self.tasks.reveal(i);
         self.focus = Some(i);
-        self.visible[i] = true;
+        if let Some(w) = self.win_mut(i) {
+            w.visible = true;
+        }
     }
     fn hide(&mut self, i: usize, close: bool) {
         if i == LAUNCHER {
             return;
         }
-        self.visible[i] = false;
+        if let Some(w) = self.win_mut(i) {
+            w.visible = false;
+        }
         if close {
             self.error = None;
             self.tasks.close(i);
-            let win = &mut self.windows[i];
+            self.order.retain(|&id| id != i);
+            let pos = self.windows.iter().position(|w| w.id == i).unwrap();
+            let win = self.windows.remove(pos);
             // Give a responsive application a chance to EXIT. END_APP also
             // handles a crashed or unresponsive child and waits for reclamation.
             if call(SEND, win.pid, STOP).0 == 0 {
                 call(YIELD, 0, 0);
             }
             assert_eq!(call(END_APP, i as u64, win.pid).0, 0);
-            win.pid = 0;
-            win.busy = false;
-            win.len = 0;
-            win.head = 0;
-            win.source = core::ptr::null();
             assert_eq!(call(BUFFER, i as u64, 0).0, DENIED);
-            if i != TASKMGR && self.visible[TASKMGR] {
-                self.windows[TASKMGR].enqueue(PAINT)
+            if win.app != TASKMGR
+                && let Some(w) = self
+                    .windows
+                    .iter_mut()
+                    .find(|w| w.app == TASKMGR && w.visible)
+            {
+                w.enqueue(PAINT)
             }
         }
         if self.drag.is_some_and(|(id, _, _)| id == i) {
@@ -285,7 +333,7 @@ impl Manager {
         }
     }
     fn launcher_hit(&self, x: i32, y: i32) -> Option<usize> {
-        (0..APPS.len()).find(|&i| shell::button(self.bounds[LAUNCHER], i).contains(x, y))
+        (0..APPS.len()).find(|&i| shell::button(self.launcher, i).contains(x, y))
     }
     fn press(&mut self, s: &Screen) {
         let (x, y) = (s.x, s.y);
@@ -299,15 +347,16 @@ impl Manager {
         }
         let Some(i) = self
             .order
-            .into_iter()
+            .iter()
             .rev()
-            .find(|&i| self.visible[i] && self.bounds[i].contains(x, y))
+            .copied()
+            .find(|&i| self.visible(i) && self.bounds(i).contains(x, y))
         else {
             self.focus = None;
             return;
         };
         self.raise(i);
-        let r = self.bounds[i];
+        let r = self.bounds(i);
         if i != LAUNCHER && shell::close_rect(r).contains(x, y) {
             self.hide(i, true)
         } else if y < r.1 + TITLE {
@@ -336,9 +385,15 @@ impl Manager {
         let (x, y) = (s.x, s.y);
         if let Some((i, ox, oy)) = self.drag {
             if down {
-                let r = &mut self.bounds[i];
-                r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
-                r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
+                if i == LAUNCHER {
+                    let r = &mut self.launcher;
+                    r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
+                    r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
+                } else if let Some(w) = self.win_mut(i) {
+                    let r = &mut w.bounds;
+                    r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
+                    r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
+                }
             } else {
                 self.drag = None
             }
@@ -365,9 +420,10 @@ impl Manager {
             }
             return true;
         }
-        let r = self.bounds[i];
-        let (w, h) = SIZES[self.windows[i].app];
-        self.windows[i].enqueue(pointer(
+        let r = self.bounds(i);
+        let app = self.win(i).unwrap().app;
+        let (w, h) = SIZES[app];
+        self.win_mut(i).unwrap().enqueue(pointer(
             (x - r.0 - BORDER).clamp(0, w - 1),
             (y - r.1 - TITLE).clamp(0, h - 1),
             b,
@@ -391,7 +447,7 @@ impl Manager {
                 return true;
             }
             15 if down && self.alt => {
-                if let Some(i) = self.order.iter().copied().find(|&i| self.visible[i]) {
+                if let Some(i) = self.order.iter().copied().find(|&i| self.visible(i)) {
                     self.raise(i);
                 }
                 return true;
@@ -418,7 +474,10 @@ impl Manager {
                 if let Some(i) = self.focus
                     && i != LAUNCHER
                 {
-                    self.windows[i].enqueue(key(code, down, self.shift))
+                    let event = key(code, down, self.shift);
+                    if let Some(w) = self.win_mut(i) {
+                        w.enqueue(event)
+                    }
                 }
             }
         }
@@ -428,10 +487,10 @@ impl Manager {
         s.compose();
         let mut c = Canvas::new(s.pixels, s.w as i32, s.h as i32);
         for &i in &self.order {
-            if !self.visible[i] {
+            if !self.visible(i) {
                 continue;
             }
-            let r = self.bounds[i];
+            let r = self.bounds(i);
             shell::frame(&mut c, r, i, self.focus == Some(i), self.label(i).text());
             if i == LAUNCHER {
                 shell::launcher(&mut c, r, self.pressed);
@@ -439,7 +498,7 @@ impl Manager {
                     c.text(r.0 + 15, r.1 + 174, 0xa02020, error)
                 }
             } else {
-                self.windows[i].draw(&mut c, r)
+                self.win(i).unwrap().draw(&mut c, r)
             }
         }
         self.tasks.draw(&mut c, self.focus, |i| self.label(i))

@@ -1,5 +1,6 @@
 #![no_std]
 #![no_main]
+extern crate alloc;
 mod input;
 mod landscape;
 use kazuos_runtime as os;

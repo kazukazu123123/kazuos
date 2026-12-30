@@ -1,5 +1,7 @@
 #![no_std]
 #![no_main]
+extern crate alloc;
+use alloc::vec::Vec;
 // Process list and selection adapted from kazuos-legacy/userspace/programs/taskmgr.rs.
 use kazuos_abi::*;
 use kazuos_gui::*;
@@ -22,41 +24,37 @@ struct Process {
 
 #[derive(Default)]
 struct Manager {
-    rows: [Process; PROCESS_SLOTS],
-    count: usize,
+    rows: Vec<Process>,
     selected: Option<u64>,
     end: Button,
 }
 
 impl Manager {
     fn refresh(&mut self) {
-        self.count = 0;
-        for slot in 0..PROCESS_SLOTS {
-            let (pid, data, ticks) = call(PROCESS_INFO, slot as u64, 0);
-            let (memory, image) = unpack_process(data);
+        self.rows.clear();
+        // PROCESS_INFO enumerates live processes by index until NO_PROCESS.
+        for index in 0.. {
+            let (pid, data, ticks) = call(PROCESS_INFO, index, 0);
             if pid == NO_PROCESS {
-                continue;
+                break;
             }
-            let name = match slot {
-                IDLE_SLOT => "idle",
-                INIT_SLOT => "init",
-                DESKTOP_SLOT => "desktop",
+            let (memory, image) = unpack_process(data);
+            let name = match image {
+                IDLE_IMAGE => "idle",
+                INIT_IMAGE => "init",
+                DESKTOP_IMAGE => "desktop",
                 _ => APPS[image],
             };
-            self.rows[self.count] = Process {
+            self.rows.push(Process {
                 pid,
                 name,
                 memory,
                 ticks,
-                protected: slot >= CLIENTS || slot == TASKMGR,
-            };
-            self.count += 1;
+                protected: image >= DESKTOP_IMAGE || image == TASKMGR,
+            });
         }
-        self.rows[..self.count].sort_unstable_by_key(|p| p.pid);
-        if !self.rows[..self.count]
-            .iter()
-            .any(|p| Some(p.pid) == self.selected)
-        {
+        self.rows.sort_unstable_by_key(|p| p.pid);
+        if !self.rows.iter().any(|p| Some(p.pid) == self.selected) {
             self.selected = None;
         }
     }
@@ -65,12 +63,10 @@ impl Manager {
             let (x, y, b) = coords(event);
             // Select from the list the user saw, never from a refreshed row number.
             if b & 1 != 0 && (8..c.w - 8).contains(&x) && y >= TOP {
-                self.selected = self.rows[..self.count]
-                    .get(((y - TOP) / ROW) as usize)
-                    .map(|p| p.pid);
+                self.selected = self.rows[..].get(((y - TOP) / ROW) as usize).map(|p| p.pid);
             }
             if self.end.update(END, x, y, b)
-                && let Some(p) = self.rows[..self.count]
+                && let Some(p) = self.rows[..]
                     .iter()
                     .find(|p| Some(p.pid) == self.selected && !p.protected)
             {
@@ -89,7 +85,7 @@ impl Manager {
             c.text(x, 18, FG, s);
         }
         let mut enabled = false;
-        for (i, p) in self.rows[..self.count].iter().enumerate() {
+        for (i, p) in self.rows[..].iter().enumerate() {
             let y = TOP + i as i32 * ROW;
             if Some(p.pid) == self.selected {
                 c.rect(Rect(8, y, c.w - 16, ROW), 0x2d4b69);
@@ -111,7 +107,7 @@ impl Manager {
             c.text(END.0 + 8, END.1 + 8, DIM, "End task");
         }
         c.rect(Rect(8, c.h - 34, c.w - 16, 1), 0x465466);
-        let summary = Label::<48>::format(format_args!("Processes: {}", self.count));
+        let summary = Label::<48>::format(format_args!("Processes: {}", self.rows.len()));
         c.text(12, c.h - 24, DIM, summary.text());
         c.text(360, c.h - 24, DIM, "3,579,545 ticks/sec");
     }

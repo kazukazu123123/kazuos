@@ -68,7 +68,7 @@ fn load(
 
 mod manager;
 use crate::{bsp::Cell, sync::Semaphore};
-use kazuos_abi::{INIT_PID, INIT_SLOT};
+use kazuos_abi::{INIT_IMAGE, INIT_PID};
 pub use manager::{desktop_exited, request};
 
 static STARTED: Cell<bool> = Cell::new(false);
@@ -95,10 +95,19 @@ pub struct Init {
 }
 impl Init {
     pub fn desktop(self, info: &BootInfo, kernel: &Tables, frames: &mut Frames) {
-        manager::desktop(info, kernel, frames);
+        let stacks = manager::desktop(info, kernel, frames);
         SESSION_END.signal();
         assert_eq!(self.process.wait(frames), 0, "init failed");
-        assert_eq!(frames.stats(), self.before, "init memory leak");
+        // Kernel stacks stay mapped for init, its probe peer, the desktop
+        // and every client thread spawned in the session.
+        let (free, used) = frames.stats();
+        let fault = if cfg!(feature = "fault") { 1 } else { 0 };
+        let permanent = (stacks + 2 + fault) * 16 * PAGE;
+        assert_eq!(
+            (free + permanent, used - permanent),
+            self.before,
+            "init memory leak"
+        );
         log!("INFO", "init: session ended, PID 1 reaped");
     }
 }
@@ -119,7 +128,7 @@ pub fn run(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> Init {
     let mut left = load(kernel, frames, &image, elf).expect("load sender");
     let mut right = load(kernel, frames, &image, elf).expect("load responder");
     assert_ne!(left.root(), right.root());
-    left.share(&mut right, frames, 0, 1)
+    left.share(&mut right, frames, 0, 1, false)
         .expect("initial shared grant");
     log!(
         "INFO",
@@ -135,7 +144,7 @@ pub fn run(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> Init {
     assert!(STARTED.with(|v| *v), "init exited before session request");
     // PID 1 has finished the bootstrap exchange and is parked in START_SESSION.
     init.space.revoke_grant(frames, 0);
-    scheduler::describe(&init.thread, INIT_SLOT, INIT_SLOT, init.space.owned_bytes());
+    scheduler::describe(&init.thread, None, INIT_IMAGE, init.space.owned_bytes());
     assert_eq!(probe.wait(frames), 42, "init IPC round trip");
     #[cfg(feature = "fault")]
     crate::tests::user_protection(kernel, frames);

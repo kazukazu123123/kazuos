@@ -1,14 +1,37 @@
 use super::*;
 
 impl Manager {
-    pub fn verify_idle(&self) {
-        for i in 0..CLIENTS {
-            assert_eq!(call(PROCESS_INFO, i as u64, 0).0, NO_PROCESS);
-            assert_eq!(call(BUFFER, i as u64, 0).0, DENIED);
+    fn id_of(&self, app: usize) -> usize {
+        self.windows
+            .iter()
+            .find(|w| w.app == app)
+            .map(|w| w.id)
+            .unwrap()
+    }
+    fn pid_of(&self, id: usize) -> u64 {
+        self.win(id).map_or(0, |w| w.pid)
+    }
+    fn info_of(&self, pid: u64) -> (u64, u64, u64) {
+        for index in 0.. {
+            let info = call(PROCESS_INFO, index, 0);
+            if info.0 == pid || info.0 == NO_PROCESS {
+                return info;
+            }
         }
-        assert_eq!(call(LAUNCH, CLIENTS as u64, 0).0, INVALID);
-        assert_eq!(call(PROCESS_INFO, IDLE_SLOT as u64, 0).0, IDLE_PID);
-        assert_eq!(call(PROCESS_INFO, INIT_SLOT as u64, 0).0, INIT_PID);
+        unreachable!()
+    }
+    pub fn verify_idle(&self) {
+        assert!(self.windows.is_empty());
+        for slot in 0..SURFACE_SLOTS {
+            assert_eq!(call(BUFFER, slot as u64, 0).0, DENIED);
+        }
+        assert_eq!(call(LAUNCH, SURFACE_SLOTS as u64, 0).0, INVALID);
+        // Enumeration holds exactly idle, init and the desktop.
+        let mut pids = [0; 4];
+        for (index, slot) in pids.iter_mut().enumerate() {
+            *slot = call(PROCESS_INFO, index as u64, 0).0;
+        }
+        assert_eq!(pids, [IDLE_PID, INIT_PID, DESKTOP, NO_PROCESS]);
         assert_eq!(call(START_SESSION, 0, 0).0, DENIED);
     }
     fn check_label(&self, index: usize, x: usize, y: usize, s: &str, fg: u32, bg: u32) {
@@ -17,10 +40,11 @@ impl Manager {
         let pixels = &mut buf[..width * 14];
         pixels.fill(bg);
         Canvas::new(pixels, width as i32, 14).text(0, 0, fg, s);
+        let win = self.win(index).unwrap();
         for row in 0..14 {
-            let at = (y + row) * SIZES[self.windows[index].app].0 as usize + x;
+            let at = (y + row) * SIZES[win.app].0 as usize + x;
             assert_eq!(
-                &self.windows[index].snapshot[at..at + width],
+                &win.snapshot[at..at + width],
                 &pixels[row * width..(row + 1) * width]
             );
         }
@@ -34,47 +58,49 @@ impl Manager {
         self.move_to(s, x, y, 0);
     }
     pub fn shutdown(&mut self) {
-        for i in 0..CLIENTS {
-            if self.windows[i].pid != 0 {
-                self.hide(i, true)
-            }
-            assert_eq!(call(PROCESS_INFO, i as u64, 0).0, NO_PROCESS);
+        let ids: Vec<usize> = self.windows.iter().map(|w| w.id).collect();
+        for id in ids {
+            self.hide(id, true)
         }
+        self.verify_idle();
     }
     pub fn check(&mut self, s: &mut Screen) {
         // The first real click opened Notes; the second may have cleared focus.
-        assert!(self.visible[0]);
-        self.check_label(NOTES, 12, 39, "a", INK, WHITE);
-        let first = self.windows[NOTES].pid;
-        assert_eq!(call(PROCESS_INFO, NOTES as u64, 0).0, first);
-        let Rect(x, y, _, _) = self.bounds[0];
+        let notes_id = self.id_of(NOTES);
+        assert!(self.visible(notes_id));
+        self.check_label(notes_id, 12, 39, "a", INK, WHITE);
+        let first = self.pid_of(notes_id);
+        assert_eq!(self.info_of(first).0, first);
+        let Rect(x, y, _, _) = self.bounds(notes_id);
         self.move_to(s, x + 60, y + 16, 1);
         self.move_to(s, x + 40, y + 16, 1);
         self.move_to(s, x + 40, y + 16, 0);
-        assert_eq!(self.bounds[0].0, x - 20);
-        let cross = shell::close_rect(self.bounds[0]);
+        assert_eq!(self.bounds(notes_id).0, x - 20);
+        let cross = shell::close_rect(self.bounds(notes_id));
         self.click(s, cross.0 + 5, cross.1 + 5);
-        assert!(self.windows[0].pid == 0 && !self.visible[0]);
+        assert!(self.win(notes_id).is_none());
         self.start();
         self.verify_idle();
 
         // Releasing on a different button must not open either application.
-        let notes = shell::button(self.bounds[LAUNCHER], 0);
-        let calc = shell::button(self.bounds[LAUNCHER], 1);
+        let notes = shell::button(self.launcher, 0);
+        let calc = shell::button(self.launcher, 1);
         self.move_to(s, notes.0 + 8, notes.1 + 8, 1);
         self.move_to(s, calc.0 + 8, calc.1 + 8, 0);
-        assert!(self.windows[0].pid == 0 && self.windows[1].pid == 0);
+        assert!(self.windows.is_empty());
         self.click(s, notes.0 + 8, notes.1 + 8);
-        assert_eq!(self.focus, Some(0));
-        let second = self.windows[NOTES].pid;
+        let notes_id = self.id_of(NOTES);
+        assert_eq!(self.focus, Some(notes_id));
+        let second = self.pid_of(notes_id);
         assert!(second > first);
-        assert_eq!(call(END_APP, NOTES as u64, first).0, NO_PROCESS);
-        assert_eq!(call(PROCESS_INFO, NOTES as u64, 0).0, second);
+        assert_eq!(call(END_APP, notes_id as u64, first).0, NO_PROCESS);
+        assert_eq!(self.info_of(second).0, second);
         let bar = s.h as i32 - 20;
         self.click(s, 20, bar);
         assert_eq!(self.focus, Some(LAUNCHER));
         self.click(s, calc.0 + 8, calc.1 + 8);
-        assert_eq!(self.focus, Some(1));
+        let calc_id = self.id_of(CALCULATOR);
+        assert_eq!(self.focus, Some(calc_id));
         for (code, down) in [
             (8, true),
             (42, true),
@@ -88,22 +114,25 @@ impl Manager {
         self.start();
 
         self.check_label(
-            CALCULATOR,
+            calc_id,
             SIZES[CALCULATOR].0 as usize - 32,
             16,
             "42",
             INK,
             WHITE,
         );
-        // Stable taskbar order: launcher, Notes, then Calculator.
-        self.click(s, 300, bar);
-        assert!(!self.visible[1] && self.windows[1].pid != 0);
-        self.click(s, 300, bar);
-        assert_eq!(self.focus, Some(1));
-        self.click(s, 160, bar);
-        assert_eq!(self.focus, Some(0));
+        // Stable taskbar order: launcher, Notes, then Calculator. Buttons
+        // are 136 px apart starting at x=6, so centers sit at 73/209/345
+        // for the first three entries; the exact slot IDs do not matter.
+        self.click(s, 345, bar);
+        assert!(!self.visible(calc_id) && self.pid_of(calc_id) != 0);
+        self.click(s, 345, bar);
+        assert_eq!(self.focus, Some(calc_id));
+        self.click(s, 209, bar);
+        assert_eq!(self.focus, Some(notes_id));
         self.event(s, Input::Key(61, true));
-        let r = self.bounds[2];
+        let paint_id = self.id_of(PAINT_APP);
+        let r = self.bounds(paint_id);
         let (x, y) = (r.0 + BORDER, r.1 + TITLE);
         self.move_to(s, x + 90, y + 95, 1);
         self.move_to(s, x + 120, y + 95, 1);
@@ -116,74 +145,74 @@ impl Manager {
         self.event(s, Input::Key(15, true));
         assert_eq!(self.focus, Some(LAUNCHER));
         self.draw(s);
-        let r = self.bounds[LAUNCHER];
+        let r = self.launcher;
         assert_eq!(s.pixels[r.1 as usize * s.w + r.0 as usize], ACCENT);
         self.event(s, Input::Key(56, false));
         let task = shell::button(r, TASKMGR);
         self.click(s, task.0 + 6, task.1 + 6);
         self.start();
-        assert_eq!(self.focus, Some(TASKMGR));
-        let manager = self.windows[TASKMGR].pid;
-        for (i, w) in self.windows.iter().enumerate() {
-            let (pid, data, ticks) = call(PROCESS_INFO, i as u64, 0);
-            if w.pid == 0 {
-                assert_eq!(pid, NO_PROCESS);
-                continue;
-            }
+        let taskmgr_id = self.id_of(TASKMGR);
+        assert_eq!(self.focus, Some(taskmgr_id));
+        let manager = self.pid_of(taskmgr_id);
+        for w in &self.windows {
+            let (pid, data, ticks) = self.info_of(w.pid);
             let (bytes, image) = unpack_process(data);
             assert_eq!((pid, image), (w.pid, w.app));
             assert!(pid > DESKTOP && bytes > SURFACE_PAGES * 4096 && ticks > 0);
         }
         for (row, name) in [(0, "idle"), (1, "init"), (2, "desktop"), (5, "paint")] {
-            self.check_label(TASKMGR, 326, 53 + 16 * row, name, 0xe6ebf0, 0x161c26);
+            self.check_label(taskmgr_id, 326, 53 + 16 * row, name, 0xe6ebf0, 0x161c26);
         }
         self.event(s, Input::Key(62, true));
         self.start();
-        assert_eq!(self.windows[TASKMGR].pid, manager);
-        assert_eq!(
-            call(LAUNCH, TASKMGR as u64, TASKMGR as u64).0,
-            ALREADY_RUNNING
-        );
-        assert_eq!(call(LAUNCH, 4, TASKMGR as u64).0, ALREADY_RUNNING);
-        let Rect(x, y, _, _) = self.bounds[TASKMGR];
+        assert_eq!(self.pid_of(taskmgr_id), manager);
+        // Singleton is by application identity, not by surface slot.
+        let free = (0..SURFACE_SLOTS)
+            .find(|id| self.win(*id).is_none())
+            .unwrap();
+        assert_eq!(call(LAUNCH, free as u64, TASKMGR as u64).0, ALREADY_RUNNING);
+        let Rect(x, y, _, _) = self.bounds(taskmgr_id);
         let (x, y) = (x + BORDER, y + TITLE);
         // Protected first and last rows must be harmless.
         for row in [0, 1, 2, 6] {
             self.click(s, x + 80, y + 60 + 16 * row);
             self.click(s, x + 460, y + 20);
             self.start();
-            assert_eq!(call(PROCESS_INFO, TASKMGR as u64, 0).0, manager);
-            assert_eq!(call(PROCESS_INFO, DESKTOP_SLOT as u64, 0).0, DESKTOP);
+            assert_eq!(self.info_of(manager).0, manager);
+            assert_eq!(self.info_of(DESKTOP).0, DESKTOP);
         }
-        let paint = self.windows[PAINT_APP].pid;
+        let paint = self.pid_of(paint_id);
         self.click(s, x + 80, y + 140);
         self.click(s, x + 460, y + 20);
         self.start();
-        assert_eq!(self.windows[PAINT_APP].pid, 0);
+        assert!(self.win(paint_id).is_none());
         assert_eq!(call(SEND, paint, STOP).0, NO_PROCESS);
-        assert_eq!(self.focus, Some(TASKMGR));
-        self.check_label(TASKMGR, 326, 133, "taskmgr", 0xe6ebf0, 0x161c26);
+        assert_eq!(self.focus, Some(taskmgr_id));
+        self.check_label(taskmgr_id, 326, 133, "taskmgr", 0xe6ebf0, 0x161c26);
         self.event(s, Input::Key(61, true));
         self.start();
-        assert!(self.windows[PAINT_APP].pid > paint);
+        let paint_id = self.id_of(PAINT_APP);
+        assert!(self.pid_of(paint_id) > paint);
         assert_eq!(
-            self.windows[PAINT_APP].snapshot[(95 * SIZES[PAINT_APP].0 + 105) as usize],
+            self.win(paint_id).unwrap().snapshot[(95 * SIZES[PAINT_APP].0 + 105) as usize],
             WHITE
         );
-        self.hide(TASKMGR, true);
+        self.hide(taskmgr_id, true);
         for code in [29, 42, 1] {
             self.event(s, Input::Key(code, true));
         }
         self.start();
-        assert_eq!(self.focus, Some(TASKMGR));
-        assert!(self.windows[TASKMGR].pid > manager);
+        let taskmgr_id = self.id_of(TASKMGR);
+        assert_eq!(self.focus, Some(taskmgr_id));
+        assert!(self.pid_of(taskmgr_id) > manager);
         for code in [1, 42, 29] {
             self.event(s, Input::Key(code, false));
         }
         self.check_instances(s);
-        // At the minimum supported width, exercise the legacy page switcher.
+        // At the minimum supported width, exercise the legacy page switcher
+        // with more entries than fit on one page.
         let mut tasks = Tasks::new(640, 480);
-        for i in 0..CLIENTS {
+        for i in 0..12 {
             tasks.open(i)
         }
         tasks.reveal(2);
@@ -197,40 +226,43 @@ impl Manager {
     }
 
     fn check_instances(&mut self, s: &mut Screen) {
-        let original = self.windows[NOTES].pid;
+        let notes_id = self.id_of(NOTES);
+        let original = self.pid_of(notes_id);
         self.event(s, Input::Key(59, true));
         self.start();
         let other = self.focus.unwrap();
-        assert_ne!(other, NOTES);
-        assert!(self.windows[other].pid > original);
-        let ticks = |i: usize| call(PROCESS_INFO, i as u64, 0).2;
-        let before = ticks(other);
-        let sleeping = ticks(NOTES);
+        assert_ne!(other, notes_id);
+        assert!(self.pid_of(other) > original);
+        let ticks = |m: &Self, id: usize| m.info_of(m.pid_of(id)).2;
+        let before = ticks(self, other);
+        let sleeping = ticks(self, notes_id);
         self.event(s, Input::Key(30, true));
         self.start();
-        assert!(ticks(other) > before);
-        assert_eq!(ticks(NOTES), sleeping);
+        assert!(ticks(self, other) > before);
+        assert_eq!(ticks(self, notes_id), sleeping);
         self.check_label(other, 12, 39, "a", INK, WHITE);
-        assert_ne!(self.windows[NOTES].snapshot, self.windows[other].snapshot);
+        assert_ne!(
+            self.win(notes_id).unwrap().snapshot,
+            self.win(other).unwrap().snapshot
+        );
         // Stop only the second instance. The first survives with its original PID.
         self.hide(other, true);
-        assert_eq!(call(PROCESS_INFO, NOTES as u64, 0).0, original);
-        self.hide(TASKMGR, true);
-        for code in [61, 60, 59, 61] {
-            self.event(s, Input::Key(code, true));
+        assert_eq!(self.info_of(original).0, original);
+        let taskmgr_id = self.id_of(TASKMGR);
+        self.hide(taskmgr_id, true);
+        // Open well past the old seven-client limit: twelve client windows
+        // plus the task manager must all coexist.
+        while self.windows.len() < 12 {
+            self.event(s, Input::Key(59, true));
+            self.start();
+            assert!(self.error.is_none(), "window limit still enforced");
         }
-        self.start();
-        assert_eq!(
-            self.windows.iter().filter(|w| w.pid != 0).count(),
-            CLIENTS - 1
-        );
-        self.event(s, Input::Key(59, true));
-        assert!(self.error.is_some());
+        assert_eq!(self.windows.len(), 12);
         self.event(s, Input::Key(62, true));
         self.start();
-        assert_eq!(self.focus, Some(TASKMGR));
-        assert!(self.windows.iter().all(|w| w.pid != 0));
-        self.check_label(TASKMGR, 326, 53 + 16 * 10, "taskmgr", 0xe6ebf0, 0x161c26);
+        let taskmgr_id = self.id_of(TASKMGR);
+        assert_eq!(self.focus, Some(taskmgr_id));
+        assert_eq!(self.windows.len(), 13);
         self.draw(s);
     }
 }

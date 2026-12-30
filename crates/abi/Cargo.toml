@@ -1,4 +1,5 @@
 [package]
 name = "kazuos_abi"
 version.workspace = true
+license.workspace = true
 edition.workspace = true

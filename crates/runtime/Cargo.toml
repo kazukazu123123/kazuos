@@ -2,6 +2,7 @@
 name = "kazuos_runtime"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 
 [features]
 client = ["dep:kazuos_gui"]

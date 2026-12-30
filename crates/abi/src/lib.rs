@@ -23,15 +23,19 @@ pub const DESKTOP: u64 = 10;
 pub const DISPLAY: u64 = 12;
 pub const PRESENT: u64 = 13;
 pub const CLOCK: u64 = 14;
-pub const SCANOUT: u64 = 0x4000_0400_0000;
-pub const WORK: u64 = 0x4000_0800_0000;
-pub const CACHE: u64 = 0x4000_1000_0000;
+pub const SCANOUT: u64 = 0x4000_2000_0000;
+pub const WORK: u64 = 0x4000_2400_0000;
+pub const CACHE: u64 = 0x4000_2800_0000;
 mod apps;
 pub use apps::APPS;
-// Window slots are independent of image indices. One slot is reserved
-// for the task manager so it remains reachable at maximum capacity.
-// There is no window limit: slots are allocated lazily as windows open.
-pub const CLIENTS: usize = SLOTS as usize;
+// Surface slots are address-space resources, independent of image indices
+// and window identity. A slot is allocated when a window opens and freed
+// when it closes, so the number of windows over time is unbounded. The
+// concurrent bound comes from the user address layout below: each surface
+// takes one 2 MiB stride in the shared region and one in the snapshot
+// cache region, and physical memory (608 KiB of surface plus the same
+// again for the snapshot) is exhausted long before the layout is.
+pub const SURFACE_SLOTS: usize = 192;
 pub const IPC_CAPACITY: usize = 16;
 pub const ALREADY_RUNNING: u64 = u64::MAX - 7;
 pub const fn process_data(bytes: u64, image: usize) -> u64 {
@@ -45,10 +49,11 @@ pub const NOTES: usize = 0;
 pub const CALCULATOR: usize = 1;
 pub const PAINT_APP: usize = 2;
 pub const TASKMGR: usize = 3;
-pub const DESKTOP_SLOT: usize = CLIENTS;
-pub const INIT_SLOT: usize = CLIENTS + 1;
-pub const IDLE_SLOT: usize = CLIENTS + 2;
-pub const PROCESS_SLOTS: usize = CLIENTS + 3;
+// Image indices for processes that are not launchable applications. These
+// share the image field of PROCESS_INFO results, not the surface slots.
+pub const DESKTOP_IMAGE: usize = 4;
+pub const INIT_IMAGE: usize = 5;
+pub const IDLE_IMAGE: usize = 6;
 pub const LAUNCH: u64 = 15;
 pub const END_APP: u64 = 16;
 pub const PROCESS_INFO: u64 = 17;
@@ -56,7 +61,6 @@ pub const START_SESSION: u64 = 18;
 pub const SURFACE_PAGES: u64 = 152;
 pub const SHARED_BASE: u64 = 0x4000_0020_0000;
 pub const SLOT_SIZE: u64 = 0x20_0000;
-pub const SLOTS: u64 = u64::MAX;
 pub const DENIED: u64 = u64::MAX - 3;
 
 pub const UNKNOWN: u64 = u64::MAX;
