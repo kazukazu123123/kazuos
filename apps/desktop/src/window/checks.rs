@@ -261,16 +261,16 @@ impl Manager {
                 // clamps on its own, so widening at the limit
                 // keeps the height and heightening keeps the
                 // width. The kernel grows the surface to fit.
-                assert_eq!(clamp_client_size((2000, 300), (1024, 768)), (1024, 300));
-                assert_eq!(clamp_client_size((400, 2000), (1024, 768)), (400, 768));
-                assert_eq!(clamp_client_size((2000, 2000), (1024, 768)), (1024, 768));
-                assert_eq!(clamp_client_size((10, 10), (1024, 768)), (MIN_W, MIN_H));
-                assert_eq!(clamp_client_size((464, 304), (1024, 768)), (464, 304));
+                assert_eq!(clamp_client_size((2000, 300), (1280, 760)), (1280, 300));
+                assert_eq!(clamp_client_size((400, 2000), (1280, 760)), (400, 760));
+                assert_eq!(clamp_client_size((2000, 2000), (1280, 760)), (1280, 760));
+                assert_eq!(clamp_client_size((10, 10), (1280, 760)), (MIN_W, MIN_H));
+                assert_eq!(clamp_client_size((464, 304), (1280, 760)), (464, 304));
                 for dw in (-200..1600).step_by(37) {
                     for dh in (-200..1200).step_by(41) {
                         assert_eq!(
-                            clamp_client_size((dw, dh), (1024, 760)),
-                            (dw.clamp(MIN_W, 1024), dh.clamp(MIN_H, 760))
+                            clamp_client_size((dw, dh), (1280, 760)),
+                            (dw.clamp(MIN_W, 1280), dh.clamp(MIN_H, 760))
                         );
                     }
                 }
@@ -294,8 +294,8 @@ impl Manager {
                 // Dragging far past the maximum from the right
                 // edge clamps the width to the maximum and keeps
                 // the height exactly.
-                let max_w = (s.w as i32).min(SURFACE_MAX_W as i32);
-                let max_h = (s.h as i32 - TASKBAR).min(SURFACE_MAX_H as i32);
+                let max_w = s.w as i32;
+                let max_h = s.h as i32 - TASKBAR;
                 let start = self.bounds(paint_id);
                 self.resize(paint_id, EDGE_R, start, 5000, 0, s);
                 let wide = self.win(paint_id).unwrap().size;

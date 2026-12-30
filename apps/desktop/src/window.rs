@@ -69,7 +69,7 @@ fn cursor_for(edges: u8) -> Cursor {
 }
 
 // Plain per-dimension min/max clamp. The kernel grows the surface
-// to whatever size this returns (up to the maximum client size),
+// to whatever size this returns (the caller caps it at the screen),
 // so the two dimensions never trade against each other: widening
 // at the limit keeps the height, and vice versa.
 fn clamp_client_size(desired: (i32, i32), max: (i32, i32)) -> (i32, i32) {
@@ -703,11 +703,12 @@ impl Manager {
             r.1 = start.1 + dy;
             r.3 = start.3 - dy;
         }
-        // Client size clamps per dimension to the minimum, the
-        // screen, and the maximum client size. The kernel grows
-        // the surface to fit before the client is told the size.
-        let max_w = (s.w as i32).min(SURFACE_MAX_W as i32);
-        let max_h = (s.h as i32 - TASKBAR).min(SURFACE_MAX_H as i32);
+        // Client size clamps per dimension to the minimum and
+        // the screen (height leaves room for the taskbar). The
+        // kernel grows the surface to fit before the client is
+        // told the size.
+        let max_w = s.w as i32;
+        let max_h = s.h as i32 - TASKBAR;
         let (w, h) = clamp_client_size((r.2 - 2 * left, r.3 - top - bottom), (max_w, max_h));
         if edges & EDGE_L != 0 {
             r.0 = start.0 + start.2 - (w + 2 * left);

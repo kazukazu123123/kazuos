@@ -29,11 +29,13 @@ mod apps;
 pub use apps::{APPS, SIZES};
 // Window IDs are monotonic desktop-chosen values, independent of image
 // indices and of the address a surface happens to occupy. Surfaces are
-// allocated dynamically in the shared region below at a 4 MiB stride and
+// allocated dynamically in the shared region below at a 64 MiB stride and
 // freed when the window closes, so concurrent windows are bounded by
 // physical memory, not by a fixed slot count in the address layout. A
-// surface starts at the app's initial size and grows on resize up to
-// the maximum client size, so width and height clamp independently.
+// surface starts at the app's initial size and grows on resize, so
+// width and height clamp independently. The compositor clamps the
+// client size to the screen; the SURFACE_MAX bounds below are only a
+// kernel sanity cap on a single surface, not a window size limit.
 pub const IPC_CAPACITY: usize = 16;
 pub const ALREADY_RUNNING: u64 = u64::MAX - 7;
 pub const fn process_data(bytes: u64, image: usize) -> u64 {
@@ -60,8 +62,8 @@ pub const LOG_WRITE: u64 = 19;
 pub const MEM_ALLOC: u64 = 20;
 pub const MEM_FREE: u64 = 21;
 pub const SURFACE_RESIZE: u64 = 22;
-pub const SURFACE_MAX_W: u64 = 1024;
-pub const SURFACE_MAX_H: u64 = 768;
+pub const SURFACE_MAX_W: u64 = 4096;
+pub const SURFACE_MAX_H: u64 = 4096;
 // Pages backing a w by h ARGB8888 surface.
 pub const fn surface_pages(w: u64, h: u64) -> u64 {
     (w * h * 4).div_ceil(4096)
@@ -69,7 +71,8 @@ pub const fn surface_pages(w: u64, h: u64) -> u64 {
 pub const SURFACE_MAX_PAGES: u64 = surface_pages(SURFACE_MAX_W, SURFACE_MAX_H);
 pub const SHARED_BASE: u64 = 0x4000_0020_0000;
 pub const SHARED_END: u64 = 0x4000_0000_0000 + (256 << 30);
-pub const SURFACE_STRIDE: u64 = 0x40_0000;
+// One stride holds a full SURFACE_MAX_W by SURFACE_MAX_H surface.
+pub const SURFACE_STRIDE: u64 = 0x400_0000;
 // Dynamic heap region above the shared surface region. MEM_ALLOC maps
 // private RW+NX pages here and MEM_FREE unmaps them. The region is
 // 1 GiB of address space per process, so physical memory is exhausted
