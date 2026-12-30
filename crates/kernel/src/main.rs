@@ -84,7 +84,8 @@ pub extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
 fn panic(info: &core::panic::PanicInfo) -> ! {
     arch::interrupts::disable();
     log!("ERROR", "panic during {}: {info}", debug::stage());
-    arch::context();
+    let (rip, rsp, flags) = arch::context();
+    debug::panic_screen(debug::stage(), info, rip, rsp, flags);
     #[cfg(feature = "selftest")]
     tests::exit(false);
     #[cfg(not(feature = "selftest"))]

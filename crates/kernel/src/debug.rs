@@ -66,13 +66,75 @@ fn put(c: char) {
 
 fn glyph(f: &Framebuffer, x: u32, y: u32, c: char) {
     let fg = if f.format == RGB { 0xffe595 } else { 0x95e5ff };
+    glyph_color(f, x, y, c, fg, 0x101010)
+}
+fn glyph_color(f: &Framebuffer, x: u32, y: u32, c: char, fg: u32, bg: u32) {
     for (dy, row) in BASIC_FONTS.get(c).unwrap_or([0; 8]).iter().enumerate() {
         for dx in 0..8 {
-            let color = if row & (1 << dx) != 0 { fg } else { 0x101010 };
+            let color = if row & (1 << dx) != 0 { fg } else { bg };
             pixel(f, x + dx, y + dy as u32 * 2, color);
             pixel(f, x + dx, y + dy as u32 * 2 + 1, color);
         }
     }
+}
+struct Screen {
+    f: &'static Framebuffer,
+    x: u32,
+    y: u32,
+    fg: u32,
+    bg: u32,
+}
+impl Screen {
+    fn put(&mut self, c: char) {
+        if c == '\n' || self.x + 8 > self.f.width.saturating_sub(32) {
+            self.x = 32;
+            self.y += 20;
+            if c == '\n' {
+                return;
+            }
+        }
+        if self.y + 16 <= self.f.height {
+            glyph_color(self.f, self.x, self.y, c, self.fg, self.bg);
+        }
+        self.x += 8;
+    }
+}
+impl Write for Screen {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for c in s.chars() {
+            self.put(if c.is_ascii() { c } else { '?' })
+        }
+        Ok(())
+    }
+}
+// Dedicated panic screen. The desktop may own the visible framebuffer, so
+// clear it first instead of overlaying error text on the session. Before
+// debug::init publishes a framebuffer there is nothing to draw on, and the
+// serial log remains the only output.
+pub fn panic_screen(stage: &str, info: &core::panic::PanicInfo, rip: u64, rsp: u64, flags: u64) {
+    let Some(f) = (unsafe { DISPLAY.load(Relaxed).as_ref() }) else {
+        return;
+    };
+    let bg = if f.format == RGB { 0xaa0000 } else { 0x0000aa };
+    for y in 0..f.height {
+        for x in 0..f.width {
+            pixel(f, x, y, bg)
+        }
+    }
+    let mut screen = Screen {
+        f,
+        x: 32,
+        y: 32,
+        fg: 0xffffff,
+        bg,
+    };
+    let _ = writeln!(screen, "KazuOS PANIC\n");
+    let _ = writeln!(screen, "panic during {stage}: {info}\n");
+    let _ = writeln!(
+        screen,
+        "diagnostic RIP={rip:#x} RSP={rsp:#x} RFLAGS={flags:#x}"
+    );
+    CURSOR.store(0, Relaxed);
 }
 pub fn serial_line(s: &str) {
     for b in s.bytes().chain(*b"\r\n") {

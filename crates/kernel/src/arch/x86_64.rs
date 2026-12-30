@@ -40,7 +40,7 @@ pub fn identify() {
     );
 }
 
-pub fn context() {
+pub fn context() -> (u64, u64, u64) {
     let (rsp, rip, flags): (u64, u64, u64);
     // Sample the diagnostic context without modifying register flags.
     unsafe {
@@ -50,6 +50,7 @@ pub fn context() {
         "ERROR",
         "diagnostic RIP={rip:#x} RSP={rsp:#x} RFLAGS={flags:#x}"
     );
+    (rip, rsp, flags)
 }
 
 pub fn halt() -> ! {
