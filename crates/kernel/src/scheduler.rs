@@ -95,14 +95,24 @@ pub fn init(pt: &mut Tables, frames: &mut Frames) {
         };
     });
 }
+// Pinned pages held by kernel stacks and the intermediate tables that
+// mapping them created. Both stay mapped for the whole session, so leak
+// checks account for the growth instead of expecting exact frame counts.
+static STACK_PAGES: Cell<usize> = Cell::new(0);
+pub fn stack_pages() -> usize {
+    STACK_PAGES.with(|pages| *pages)
+}
 // A slot's stack is permanent, with an unmapped lower guard page.
 fn stack(pt: &mut Tables, frames: &mut Frames, id: usize) {
     let start = top(id) - STACK;
     assert!(pt.translate(start - PAGE).is_none());
+    let tables = pt.created_tables();
     for v in (start..top(id)).step_by(PAGE as usize) {
         let p = frames.pin();
         unsafe { pt.map(frames, v, p, RW, false) }
     }
+    let grown = (STACK / PAGE) as usize + pt.created_tables() - tables;
+    STACK_PAGES.with(|pages| *pages += grown);
 }
 // The scheduler's own view of the kernel page tables and frames.
 unsafe fn take_kernel() -> (&'static mut Tables, &'static mut Frames) {
@@ -278,6 +288,18 @@ pub fn input_ready() {
 }
 pub fn pid() -> u64 {
     RUN.with(|s| s.slots[s.current].pid)
+}
+// Keep the PROCESS_INFO memory figure honest as the current process
+// grows and shrinks its dynamic heap.
+pub fn add_bytes(delta: i64) {
+    RUN.with(|s| {
+        let task = &mut s.slots[s.current];
+        task.bytes = if delta >= 0 {
+            task.bytes.saturating_add(delta as u64)
+        } else {
+            task.bytes.saturating_sub((-delta) as u64)
+        };
+    })
 }
 pub fn send(to: u64, value: u64) -> u64 {
     RUN.with(|s| {

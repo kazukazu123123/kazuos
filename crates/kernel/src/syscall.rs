@@ -1,5 +1,6 @@
 use crate::{scheduler, time};
 use kazuos_abi::*;
+use kazuos_boot_protocol::PAGE;
 
 const CAPACITY: usize = IPC_CAPACITY;
 #[derive(Clone, Copy)]
@@ -82,6 +83,20 @@ pub fn dispatch(n: u64, a: u64, b: u64) -> (u64, u64, u64, bool) {
                 None => INVALID,
             }
         }
+        MEM_ALLOC => match crate::arch::paging::user::mem_alloc(a) {
+            Ok(va) => {
+                scheduler::add_bytes((a * PAGE) as i64);
+                va
+            }
+            Err(e) => e,
+        },
+        MEM_FREE => match crate::arch::paging::user::mem_free(a, b) {
+            Ok(()) => {
+                scheduler::add_bytes(-((b * PAGE) as i64));
+                0
+            }
+            Err(e) => e,
+        },
         WAIT => {
             scheduler::wait_event(a);
             return (0, 0, 0, true);

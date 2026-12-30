@@ -59,9 +59,17 @@ pub const END_APP: u64 = 16;
 pub const PROCESS_INFO: u64 = 17;
 pub const START_SESSION: u64 = 18;
 pub const LOG: u64 = 19;
+pub const MEM_ALLOC: u64 = 20;
+pub const MEM_FREE: u64 = 21;
 pub const SURFACE_PAGES: u64 = 152;
 pub const SHARED_BASE: u64 = 0x4000_0020_0000;
 pub const SLOT_SIZE: u64 = 0x20_0000;
+// Dynamic heap region in the layout gap between the shared surface slots
+// and the compositor scanout. MEM_ALLOC maps private RW+NX pages here and
+// MEM_FREE unmaps them. The region is 126 MiB of address space per
+// process, so physical memory is exhausted long before the layout is.
+pub const HEAP_BASE: u64 = SHARED_BASE + SURFACE_SLOTS as u64 * SLOT_SIZE;
+pub const HEAP_END: u64 = SCANOUT;
 pub const DENIED: u64 = u64::MAX - 3;
 
 pub const UNKNOWN: u64 = u64::MAX;

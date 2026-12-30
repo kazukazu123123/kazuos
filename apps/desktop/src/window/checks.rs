@@ -250,19 +250,20 @@ impl Manager {
         assert_eq!(self.info_of(original).0, original);
         let taskmgr_id = self.id_of(TASKMGR);
         self.hide(taskmgr_id, true);
-        // Open well past the old seven-client limit: twelve client windows
-        // plus the task manager must all coexist.
-        while self.windows.len() < 12 {
+        // Open well past the old seven-client limit and past the point
+        // where the desktop heap used to run out at 33 windows: forty
+        // client windows plus the task manager must all coexist.
+        while self.windows.len() < 40 {
             self.event(s, Input::Key(59, true));
             self.start();
             assert!(self.error.is_none(), "window limit still enforced");
         }
-        assert_eq!(self.windows.len(), 12);
+        assert_eq!(self.windows.len(), 40);
         self.event(s, Input::Key(62, true));
         self.start();
         let taskmgr_id = self.id_of(TASKMGR);
         assert_eq!(self.focus, Some(taskmgr_id));
-        assert_eq!(self.windows.len(), 13);
+        assert_eq!(self.windows.len(), 41);
         self.draw(s);
     }
 }

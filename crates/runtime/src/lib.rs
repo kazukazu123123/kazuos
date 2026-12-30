@@ -54,6 +54,16 @@ pub fn receive() -> Option<(u64, u64)> {
     assert_eq!(r, 0);
     Some((pid, msg))
 }
+// Map fresh private RW+NX pages in the dynamic heap region. The pages
+// are zeroed by the kernel and reclaimed at exit even without MEM_FREE.
+pub fn mem_alloc(pages: u64) -> Option<*mut u8> {
+    let va = call(MEM_ALLOC, pages, 0).0;
+    (HEAP_BASE..HEAP_END).contains(&va).then_some(va as *mut u8)
+}
+pub fn mem_free(ptr: *mut u8, pages: u64) -> bool {
+    call(MEM_FREE, ptr as u64, pages).0 == 0
+}
+
 pub fn grant(i: usize, writable: bool) -> *mut u32 {
     assert_eq!(
         call(BUFFER, i as u64, 0),
@@ -62,16 +72,22 @@ pub fn grant(i: usize, writable: bool) -> *mut u32 {
     (SHARED_BASE + i as u64 * SLOT_SIZE) as *mut u32
 }
 
-// User processes are single-threaded, so a first-fit free list over a
-// static heap is enough for the Vec-based window and process lists. The
-// heap lives in BSS inside the private 2 MiB window; allocation failure
-// aborts through the default alloc error handler.
+// User processes are single-threaded, so a first-fit free list is
+// enough for the Vec-based window and process lists. The heap starts in
+// a static BSS arena inside the private 2 MiB window and grows through
+// MEM_ALLOC when that runs out, so the window count is bounded by
+// physical memory rather than the arena size. Grown regions stay mapped
+// for reuse until exit, when the kernel reclaims them. Allocation
+// failure aborts through the default alloc error handler.
 #[cfg(not(test))]
 mod heap {
     use core::alloc::{GlobalAlloc, Layout};
     use core::cell::UnsafeCell;
 
     const HEAP_BYTES: usize = 64 * 1024;
+    // Growth chunk: 64 pages, 256 KiB. Large allocations request exactly
+    // the pages they need instead.
+    const GROW_PAGES: usize = 64;
     #[repr(align(16))]
     struct Heap(UnsafeCell<[u8; HEAP_BYTES]>);
     // Single-threaded user processes never share this heap across threads.
@@ -108,7 +124,19 @@ mod heap {
             if HEAD.is_null() {
                 init();
             }
-            let need = (layout.size() + HEADER).next_multiple_of(16);
+            loop {
+                if let Some(ptr) = take_block(layout) {
+                    return ptr;
+                }
+                if !grow(layout) {
+                    return core::ptr::null_mut();
+                }
+            }
+        }
+    }
+    // First fit over the free list. Returns None when no block fits.
+    unsafe fn take_block(layout: Layout) -> Option<*mut u8> {
+        unsafe {
             let align = layout.align().max(16);
             let mut prev: *mut Block = core::ptr::null_mut();
             let mut cur = HEAD;
@@ -118,7 +146,9 @@ mod heap {
                 let used = payload - base + layout.size();
                 if used <= (*cur).size {
                     let total = used.next_multiple_of(16);
-                    if (*cur).size - total >= HEADER + 16 {
+                    // The recorded size is the exact span taken from the
+                    // free list, so dealloc can coalesce precisely.
+                    let taken = if (*cur).size - total >= HEADER + 16 {
                         let rest = (base + total) as *mut Block;
                         (*rest).size = (*cur).size - total;
                         (*rest).next = (*cur).next;
@@ -127,21 +157,40 @@ mod heap {
                         } else {
                             (*prev).next = rest;
                         }
-                    } else if prev.is_null() {
-                        HEAD = (*cur).next;
+                        total
                     } else {
-                        (*prev).next = (*cur).next;
-                    }
+                        if prev.is_null() {
+                            HEAD = (*cur).next;
+                        } else {
+                            (*prev).next = (*cur).next;
+                        }
+                        (*cur).size
+                    };
                     // Record the block start just before the payload so
                     // dealloc can recover it regardless of alignment.
                     *((payload - 8) as *mut usize) = base;
-                    *((payload - 16) as *mut usize) = total.max(need);
-                    return payload as *mut u8;
+                    *((payload - 16) as *mut usize) = taken;
+                    return Some(payload as *mut u8);
                 }
                 prev = cur;
                 cur = (*cur).next;
             }
-            core::ptr::null_mut()
+            None
+        }
+    }
+    // Ask the kernel for more pages and add them as one free block. The
+    // region stays mapped for reuse; exit reclaims it.
+    unsafe fn grow(layout: Layout) -> bool {
+        let Some(bytes) = layout.size().checked_add(HEADER + layout.align().max(16)) else {
+            return false;
+        };
+        let pages = GROW_PAGES.max(bytes.div_ceil(4096));
+        match super::mem_alloc(pages as u64) {
+            Some(ptr) => {
+                unsafe { insert_free(ptr as usize, pages * 4096) }
+                true
+            }
+            None => false,
         }
     }
     unsafe fn dealloc_inner(ptr: *mut u8, _layout: Layout) {
@@ -149,6 +198,12 @@ mod heap {
             let payload = ptr as usize;
             let base = *((payload - 8) as *const usize);
             let size = *((payload - 16) as *const usize);
+            insert_free(base, size);
+        }
+    }
+    // Insert a free span in address order and coalesce with neighbours.
+    unsafe fn insert_free(base: usize, size: usize) {
+        unsafe {
             let block = base as *mut Block;
             (*block).size = size;
             // Insert in address order and coalesce with neighbours.

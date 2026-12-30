@@ -1,5 +1,6 @@
 #![no_main]
 #![no_std]
+extern crate alloc;
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use kazuos_abi::*;
 
@@ -32,6 +33,29 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     }
     assert_eq!(call(BUFFER, 0, 0), (0, 4096, (id == 1) as u64));
     assert_eq!(call(BUFFER, 1, 0).0, DENIED);
+    // Dynamic heap pages: exact ranges only, zeroed on arrival, and a
+    // Vec far larger than the static arena grows through MEM_ALLOC.
+    assert_eq!(call(MEM_ALLOC, 0, 0).0, INVALID);
+    assert_eq!(call(MEM_ALLOC, u64::MAX, 0).0, INVALID);
+    let heap = call(MEM_ALLOC, 32, 0).0;
+    assert!((HEAP_BASE..HEAP_END).contains(&heap));
+    // The kernel mapped these pages RW for this process alone.
+    unsafe {
+        assert_eq!((heap as *const u64).read(), 0);
+        (heap as *mut u64).write(0x4b415a55);
+        ((heap + 32 * 4096 - 8) as *mut u64).write(0x4b415a55);
+        assert_eq!(((heap + 32 * 4096 - 8) as *const u64).read(), 0x4b415a55);
+    }
+    assert_eq!(call(MEM_FREE, heap, 31).0, INVALID);
+    assert_eq!(call(MEM_FREE, heap + 4096, 32).0, INVALID);
+    assert_eq!(call(MEM_FREE, SHARED_BASE, 1).0, INVALID);
+    assert_eq!(call(MEM_FREE, heap, 32).0, 0);
+    assert_eq!(call(MEM_FREE, heap, 32).0, INVALID);
+    let mut big = alloc::vec![0u8; 200_000];
+    big[0] = 1;
+    big[199_999] = 2;
+    assert_eq!(big.iter().map(|&b| u64::from(b)).sum::<u64>(), 3);
+    drop(big);
     // A single atomic word in the kernel-granted page, RW in PID 1 and RO in PID 2.
     let shared = unsafe { &*(SHARED_BASE as *const AtomicU64) };
     let peer = 3 - id;

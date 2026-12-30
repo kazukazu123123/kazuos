@@ -21,6 +21,10 @@ pub const DEVICE: u64 = RW | 0x18;
 pub struct Tables {
     root: u64,
     active: bool,
+    // Intermediate tables created by the walker. They are pinned and
+    // never reclaimed, so leak checks account for their growth. The
+    // walker only borrows the tables, hence the Cell.
+    created: core::cell::Cell<usize>,
 }
 
 fn table(frames: &mut Frames) -> u64 {
@@ -62,7 +66,11 @@ impl Tables {
         Self {
             root: table(frames),
             active: false,
+            created: core::cell::Cell::new(0),
         }
+    }
+    pub fn created_tables(&self) -> usize {
+        self.created.get()
     }
 
     // Only addresses installed by this walker can be followed. Pinned table
@@ -78,6 +86,7 @@ impl Tables {
             }
             addr = if value & PRESENT == 0 {
                 let next = table(frames.as_deref_mut()?);
+                self.created.set(self.created.get() + 1);
                 unsafe { slot.write_volatile(next | PRESENT | W) }
                 next
             } else {

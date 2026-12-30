@@ -62,8 +62,9 @@ struct Session<'a> {
     desktop: Process,
     children: Vec<Child>,
     next: u64,
-    // Kernel stacks are permanent per spawned client thread.
-    stacks: u64,
+    // Pinned stack pages at session start. Kernel stacks and their
+    // page tables are permanent per spawned thread.
+    stack_idle: usize,
 }
 impl Session<'_> {
     fn launch(&mut self, slot: usize, app: usize) -> Result<u64, &'static str> {
@@ -108,7 +109,6 @@ impl Session<'_> {
             space.release(self.frames);
             return Err("thread slots exhausted");
         };
-        self.stacks += 1;
         self.children.push(Child {
             slot,
             pid,
@@ -139,8 +139,10 @@ impl Session<'_> {
     }
 }
 
+// Returns the pinned stack pages the session added, desktop included.
 pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     let before = frames.stats();
+    let stack_before = scheduler::stack_pages();
     let elf = binary(info, "bin/desktop");
     let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).expect("invalid desktop");
     let mut space = load(kernel, frames, &image, elf).expect("load desktop");
@@ -161,7 +163,7 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         desktop,
         children: Vec::new(),
         next: DESKTOP + 1,
-        stacks: 0,
+        stack_idle: scheduler::stack_pages(),
     };
     loop {
         READY.wait();
@@ -171,11 +173,15 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         let value = session.serve(op, slot, arg);
         if session.children.is_empty() {
             // Snapshot cache pages stay mapped in the desktop for slot
-            // reuse, so account for them instead of expecting the exact
-            // idle frame count.
+            // reuse, and its dynamic heap stays resident for the whole
+            // session, so account for both instead of expecting the
+            // exact idle frame count.
             let (free, used) = session.frames.stats();
-            let permanent =
-                session.desktop.space.cache_pages() as u64 * PAGE + session.stacks * 16 * PAGE;
+            let permanent = (session.desktop.space.cache_pages()
+                + heap_pages(session.desktop.space.root())
+                + scheduler::stack_pages()
+                - session.stack_idle) as u64
+                * PAGE;
             assert_eq!((free + permanent, used - permanent), idle, "app frame leak");
         }
         RESULT.with(|r| *r = value);
@@ -185,13 +191,14 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         let slot = child.slot;
         child.stop(&mut session.desktop.space, session.frames, slot)
     }
-    let stacks = session.stacks;
     let code = session.desktop.wait(session.frames);
     assert_eq!(code, 0, "desktop failed");
-    // Kernel stacks stay mapped for every thread spawned in the session,
-    // including the desktop itself. Everything else must be returned.
+    // Kernel stacks and their page tables stay mapped for every thread
+    // spawned in the session, including the desktop itself. Everything
+    // else must be returned.
     let (free, used) = frames.stats();
-    let permanent = (stacks + 1) * 16 * PAGE;
+    let stack_pages = (scheduler::stack_pages() - stack_before) as u64;
+    let permanent = stack_pages * PAGE;
     assert_eq!(
         (free + permanent, used - permanent),
         before,
@@ -201,5 +208,5 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         "INFO",
         "Ring 3: /dev/input/mouse and keyboard, GUI interaction + surface reap OK"
     );
-    stacks + 1
+    stack_pages
 }

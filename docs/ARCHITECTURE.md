@@ -32,6 +32,7 @@ CPU-specific instructions, exception entry, and page tables live in `arch/x86_64
 | `0xffff_a000_0000_0000` | Fixed 2 MiB heap, RW+NX. Uses linked_list_allocator's LockedHeap and alloc |
 | `0x0000_4000_0000_0000` | Each ELF and stack in the first 2 MiB of the 1 GiB user branch. Configurations using the same PML4 slot as the kernel direct map are rejected |
 | `0x0000_4000_0020_0000` | Shared surface slot region at 2 MiB intervals (at most 192 surfaces). Only permitted pages are mapped, and slots of closed surfaces are reused |
+| `0x0000_4000_1820_0000` | Dynamic heap region, 126 MiB of address space between the surface slots and the scanout. MEM_ALLOC maps zeroed private RW+NX pages here, MEM_FREE unmaps one exact allocation, and exit reclaims the rest |
 | `0x0000_4000_2000_0000` | GOP alias used only by the compositor, UC / RW / NX |
 | `0x0000_4000_2400_0000` and `0x0000_4000_2800_0000` | Compositor-only wallpaper and compositing RAM, and a snapshot per surface slot (allocated on first use and reused) |
 | `0xffff_b000_0000_0000` | 64 KiB kernel stacks, each with a 4 KiB unmapped guard at the bottom of its slot |
@@ -40,7 +41,7 @@ CPU-specific instructions, exception entry, and page tables live in `arch/x86_64
 
 Physical pages are taken only from writable WB ConventionalMemory of at least 1 MiB. Runtime, MMIO, ACPI, Loader, Boot Services, and reserved regions are not reused. The management table is one byte per frame up to the maximum target physical page; it is allocated in contiguous RAM and excluded. Freeable allocations are distinguished from fixed pages, and out-of-range, unaligned, reserved, and double frees are rejected. The used statistic is the amount allocated from this pool and does not include firmware reservations.
 
-Its own four-level tables are built, translations for the stack, BootInfo, GOP, and so on are verified, and CR3 is updated. Page changes after the switch invalidate the local TLB. The kernel tables and heap backing are fixed pages; empty intermediate tables are not reclaimed, the heap does not grow, and other CPUs' TLBs are not invalidated.
+Its own four-level tables are built, translations for the stack, BootInfo, GOP, and so on are verified, and CR3 is updated. Page changes after the switch invalidate the local TLB. The kernel tables and kernel heap backing are fixed pages; empty intermediate tables are not reclaimed, the kernel heap does not grow, and other CPUs' TLBs are not invalidated. Dynamic user heap mappings invalidate the local TLB entry for each page they map or unmap.
 
 ## Exceptions, interrupts, and time
 
@@ -63,7 +64,9 @@ The loader reserves INITRD.CPIO of at most 16 MiB and passes its start and actua
 
 One process has one thread. It owns its own CR3, dedicated four-level tables, and pages; kernel mappings are shared supervisor-only. Switching sets CR3 and TSS.RSP0. The Ring 3 entry has CS=0x33, SS=0x2b, RSP mod 16 = 8, RDI=PID. A normal user exception abnormally terminates that thread, and user-owned pages are freed after join. If the result of the required init pair at boot is invalid, the boot check fails.
 
-The canonical prototype ABI is `crates/abi`. Via DPL 3 `int 0x80`, RAX is the number, RDI/RSI are arguments, and RAX is the result. Only the OPEN path is copied, 1 to 64 bytes, from the user's private region. At each page boundary, present / user is checked at every level of the current CR3, and the data is fetched through the direct map. User pointers are not retained.
+The canonical prototype ABI is `crates/abi`. Via DPL 3 `int 0x80`, RAX is the number, RDI/RSI are arguments, and RAX is the result. Only the OPEN path (1 to 64 bytes) and the LOG text (at most 512 bytes) are copied from the user's private region. At each page boundary, present / user is checked at every level of the current CR3, and the data is fetched through the direct map. User pointers are not retained.
+
+The user heap starts in a static 64 KiB BSS arena and grows through MEM_ALLOC in 256 KiB chunks (larger allocations request exactly the pages they need). Grown regions stay mapped for reuse until exit, when the kernel reclaims every dynamic heap page of the process, freed or not. The PROCESS_INFO memory figure includes dynamic heap pages.
 
 | Number | Description |
 | --- | --- |
@@ -83,6 +86,9 @@ The canonical prototype ABI is `crates/abi`. Via DPL 3 `int 0x80`, RAX is the nu
 | 16 END_APP | Desktop only. RDI=window slot, RSI=target PID. Reclaims the process matching both and returns 0; a mismatch returns NO_PROCESS |
 | 17 PROCESS_INFO | Desktop / taskmgr only. RDI=enumeration index (live processes counted in start order; past the end returns NO_PROCESS). RAX=PID, RDX low 32 bits are memory bytes and high 32 bits are the image number (0 to 3 are apps, 4 is desktop, 5 is init, 6 is idle), RCX=CPU ticks |
 | 18 START_SESSION | PID 1 only. Requests that the desktop start and waits until the session ends |
+| 19 LOG | RDI=text start, RSI=length (at most 512 bytes, UTF-8). Writes `pid=<pid> <text>` to the serial log. An invalid range or encoding returns INVALID |
+| 20 MEM_ALLOC | RDI=page count. Maps that many zeroed private RW+NX pages in the heap region and returns the first address. A zero or over-region count returns INVALID, exhausted address space or frames AGAIN |
+| 21 MEM_FREE | RDI=address, RSI=page count. Unmaps one exact MEM_ALLOC range of the caller and returns 0. Anything else returns INVALID and changes nothing |
 
 Sending and receiving each use a 16-entry FIFO; success is 0, empty or full is AGAIN, an invalid destination is NO_PROCESS, and an undefined number is UNKNOWN. At boot, two instances of the same Rust ELF (fixed PID 1 and 2) verify independent BSS and an IPC round trip 42 → 43. The boot exchange also uses a one-page shared region and verifies that access to an unpermitted slot and to raw input is denied. After verification, PID 2 and the shared page are reclaimed, and PID 1 waits for the session to end with START_SESSION. PID 0 is the actual idle thread and cannot be an IPC destination.
 
