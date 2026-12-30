@@ -65,13 +65,13 @@ impl Window {
     fn draw(&self, c: &mut Canvas, r: Rect) {
         let (w, h) = SIZES[self.app];
         let (x, y) = (r.0 + BORDER, r.1 + TITLE);
-        let left = x.max(0);
-        let right = (x + w).min(c.w);
+        let left = x.max(0).max(c.clip.0);
+        let right = (x + w).min(c.w).min(c.clip.0 + c.clip.2);
         if right <= left {
             return;
         }
         let n = (right - left) as usize;
-        for yy in y.max(0)..(y + h).min(c.h) {
+        for yy in y.max(0).max(c.clip.1)..(y + h).min(c.h).min(c.clip.1 + c.clip.3) {
             let p = (yy * c.w + left) as usize;
             let q = ((yy - y) * w + left - x) as usize;
             c.px[p..p + n].copy_from_slice(&self.snapshot[q..q + n]);
@@ -92,6 +92,12 @@ pub struct Manager {
     armed: Option<usize>,
     pressed: Option<usize>,
     buttons: u8,
+    screen: (i32, i32),
+    // Scene region changed since the last draw. Dragging invalidates
+    // only the old and new bounds, so recompositing a move does not
+    // scale with the screen or the number of windows.
+    dirty: Option<Rect>,
+    full: bool,
     shift: bool,
     alt: bool,
     ctrl: bool,
@@ -112,6 +118,9 @@ impl Manager {
             drag: None,
             capture: None,
             buttons: 0,
+            screen: (s.w as i32, s.h as i32),
+            dirty: None,
+            full: true,
             shift: false,
             alt: false,
             ctrl: false,
@@ -133,6 +142,33 @@ impl Manager {
     }
     fn visible(&self, id: usize) -> bool {
         id == LAUNCHER || self.win(id).is_some_and(|w| w.visible)
+    }
+    fn invalidate(&mut self, r: Rect) {
+        if !r.is_empty() {
+            self.dirty = Some(self.dirty.map_or(r, |d| d.union(r)));
+        }
+    }
+    fn invalidate_id(&mut self, id: usize) {
+        if id == LAUNCHER || self.win(id).is_some() {
+            let r = self.bounds(id);
+            self.invalidate(r);
+        }
+    }
+    fn invalidate_taskbar(&mut self) {
+        let (w, h) = self.screen;
+        self.invalidate(Rect(0, h - TASKBAR, w, TASKBAR));
+    }
+    fn set_focus(&mut self, focus: Option<usize>) {
+        if self.focus != focus {
+            if let Some(old) = self.focus {
+                self.invalidate_id(old);
+            }
+            if let Some(new) = focus {
+                self.invalidate_id(new);
+            }
+            self.invalidate_taskbar();
+            self.focus = focus;
+        }
     }
     pub fn replies(&mut self) -> bool {
         let mut changed = false;
@@ -163,6 +199,9 @@ impl Manager {
             if msg == COMMIT && self.win(i).unwrap().busy {
                 let visible = self.visible(i);
                 self.win_mut(i).unwrap().commit();
+                if visible {
+                    self.invalidate_id(i);
+                }
                 changed |= visible;
             }
         }
@@ -221,7 +260,9 @@ impl Manager {
         }
     }
     fn launch(&mut self, app: usize, s: &Screen) {
-        self.error = None;
+        if self.error.take().is_some() {
+            self.invalidate_id(LAUNCHER);
+        }
         if app == TASKMGR
             && let Some(id) = self.windows.iter().find(|w| w.app == TASKMGR).map(|w| w.id)
         {
@@ -237,6 +278,7 @@ impl Manager {
         let pid = call(APP_LAUNCH, id as u64, app as u64).0;
         if !(DESKTOP + 1..=u32::MAX as u64).contains(&pid) {
             self.error = Some("Cannot start application");
+            self.invalidate_id(LAUNCHER);
             self.raise(LAUNCHER);
             return;
         }
@@ -286,20 +328,28 @@ impl Manager {
         let z = self.order.iter().position(|&id| id == i).unwrap();
         self.order[z..].rotate_left(1);
         self.tasks.reveal(i);
-        self.focus = Some(i);
         if let Some(w) = self.win_mut(i) {
             w.visible = true;
         }
+        // Restacking and the focus frame only affect this window, the
+        // previously focused one, and the taskbar buttons.
+        self.invalidate_id(i);
+        self.set_focus(Some(i));
+        self.invalidate_taskbar();
     }
     fn hide(&mut self, i: usize, close: bool) {
         if i == LAUNCHER {
             return;
         }
+        self.invalidate_id(i);
+        self.invalidate_taskbar();
         if let Some(w) = self.win_mut(i) {
             w.visible = false;
         }
         if close {
-            self.error = None;
+            if self.error.take().is_some() {
+                self.invalidate_id(LAUNCHER);
+            }
             self.tasks.close(i);
             self.order.retain(|&id| id != i);
             let pos = self.windows.iter().position(|w| w.id == i).unwrap();
@@ -327,7 +377,7 @@ impl Manager {
             self.capture = None
         }
         if self.focus == Some(i) {
-            self.focus = None
+            self.set_focus(None)
         }
     }
     fn launcher_hit(&self, x: i32, y: i32) -> Option<usize> {
@@ -336,10 +386,12 @@ impl Manager {
     fn press(&mut self, s: &Screen) {
         let (x, y) = (s.x, s.y);
         if y >= s.h as i32 - TASKBAR {
+            // A pager click changes the buttons without a focus change.
+            self.invalidate_taskbar();
             match self.tasks.click(x, y) {
                 Some(i) if i != LAUNCHER && self.focus == Some(i) => self.hide(i, false),
                 Some(i) => self.raise(i),
-                None => self.focus = None,
+                None => self.set_focus(None),
             }
             return;
         }
@@ -350,7 +402,7 @@ impl Manager {
             .copied()
             .find(|&i| self.visible(i) && self.bounds(i).contains(x, y))
         else {
-            self.focus = None;
+            self.set_focus(None);
             return;
         };
         self.raise(i);
@@ -383,14 +435,17 @@ impl Manager {
         let (x, y) = (s.x, s.y);
         if let Some((i, ox, oy)) = self.drag {
             if down {
-                if i == LAUNCHER {
-                    let r = &mut self.launcher;
-                    r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
-                    r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
-                } else if let Some(w) = self.win_mut(i) {
-                    let r = &mut w.bounds;
-                    r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
-                    r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
+                let old = self.bounds(i);
+                let r = if i == LAUNCHER {
+                    &mut self.launcher
+                } else {
+                    &mut self.win_mut(i).unwrap().bounds
+                };
+                r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
+                r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
+                let new = self.bounds(i);
+                if new != old {
+                    self.invalidate(old.union(new));
                 }
             } else {
                 self.drag = None
@@ -408,9 +463,14 @@ impl Manager {
             if down {
                 let changed = self.pressed != hit;
                 self.pressed = hit;
+                if changed {
+                    self.invalidate_id(LAUNCHER);
+                }
                 return initial || changed;
             }
-            self.pressed = None;
+            if self.pressed.take().is_some() {
+                self.invalidate_id(LAUNCHER);
+            }
             if let Some(id) = self.armed.take()
                 && Some(id) == hit
             {
@@ -481,14 +541,44 @@ impl Manager {
         }
         false
     }
-    pub fn draw(&self, s: &mut Screen) {
-        s.compose();
+    pub fn draw(&mut self, s: &mut Screen) {
+        let region = if self.full {
+            self.full = false;
+            self.dirty = None;
+            s.full()
+        } else if let Some(r) = self.dirty.take() {
+            // The taskbar glass blur reads the whole strip, so any
+            // change touching it recomposes the strip as a whole
+            // instead of blurring already blurred pixels again.
+            if r.intersects(s.taskbar()) {
+                r.union(s.taskbar())
+            } else {
+                r
+            }
+        } else {
+            return;
+        };
+        s.compose_region(region);
+        let taskbar = region.intersects(s.taskbar());
         let mut c = Canvas::new(s.pixels, s.w as i32, s.h as i32);
-        for &i in &self.order {
-            if !self.visible(i) {
+        c.clip = region;
+        for (z, &i) in self.order.iter().enumerate() {
+            if !self.visible(i) || !self.bounds(i).intersects(region) {
                 continue;
             }
+            // Frames and client surfaces are opaque, so a window fully
+            // covered by one above it contributes nothing to the scene.
             let r = self.bounds(i);
+            let covered = self.order[z + 1..].iter().any(|&above| {
+                if !self.visible(above) {
+                    return false;
+                }
+                let a = self.bounds(above);
+                a.0 <= r.0 && a.1 <= r.1 && a.0 + a.2 >= r.0 + r.2 && a.1 + a.3 >= r.1 + r.3
+            });
+            if covered {
+                continue;
+            }
             shell::frame(&mut c, r, i, self.focus == Some(i), self.label(i).text());
             if i == LAUNCHER {
                 shell::launcher(&mut c, r, self.pressed);
@@ -499,7 +589,10 @@ impl Manager {
                 self.win(i).unwrap().draw(&mut c, r)
             }
         }
-        self.tasks.draw(&mut c, self.focus, |i| self.label(i))
+        if taskbar {
+            self.tasks.draw(&mut c, self.focus, |i| self.label(i));
+            s.mark_taskbar_fresh();
+        }
     }
     #[cfg(feature = "selftest")]
     pub fn start(&mut self) {

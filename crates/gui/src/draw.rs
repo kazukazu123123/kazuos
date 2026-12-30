@@ -3,6 +3,9 @@ pub struct Canvas<'a> {
     pub px: &'a mut [u32],
     pub w: i32,
     pub h: i32,
+    // Drawing is clipped to this rectangle. The compositor sets it to
+    // the dirty region so a window drag only repaints what changed.
+    pub clip: Rect,
 }
 
 pub fn blend(a: u32, b: u32, t: u32) -> u32 {
@@ -14,15 +17,20 @@ pub fn blend(a: u32, b: u32, t: u32) -> u32 {
 impl<'a> Canvas<'a> {
     pub fn new(px: &'a mut [u32], w: i32, h: i32) -> Self {
         assert_eq!(px.len(), w as usize * h as usize);
-        Self { px, w, h }
+        Self {
+            px,
+            w,
+            h,
+            clip: Rect(0, 0, w, h),
+        }
     }
     pub fn pixel(&mut self, x: i32, y: i32, c: u32) {
-        if (0..self.w).contains(&x) && (0..self.h).contains(&y) {
+        if self.clip.contains(x, y) && (0..self.w).contains(&x) && (0..self.h).contains(&y) {
             self.px[(y * self.w + x) as usize] = c
         }
     }
     pub fn tint(&mut self, x: i32, y: i32, c: u32, t: u32) {
-        if (0..self.w).contains(&x) && (0..self.h).contains(&y) {
+        if self.clip.contains(x, y) && (0..self.w).contains(&x) && (0..self.h).contains(&y) {
             let p = &mut self.px[(y * self.w + x) as usize];
             *p = blend(*p, c, t)
         }
@@ -35,7 +43,7 @@ impl<'a> Canvas<'a> {
     }
     pub fn glass(&mut self, Rect(x, y, w, h): Rect, radius: i32, c: u32, alpha: u32) {
         let radius = radius.min(w / 2).min(h / 2);
-        for row in y.max(0)..(y + h).min(self.h) {
+        for row in y.max(0).max(self.clip.1)..(y + h).min(self.h).min(self.clip.1 + self.clip.3) {
             let vertical = (row - y).min(y + h - 1 - row);
             let mut inset = 0;
             if vertical < radius {
@@ -44,8 +52,8 @@ impl<'a> Canvas<'a> {
                     inset += 1
                 }
             }
-            let left = (x + inset).max(0);
-            let right = (x + w - inset).min(self.w);
+            let left = (x + inset).max(0).max(self.clip.0);
+            let right = (x + w - inset).min(self.w).min(self.clip.0 + self.clip.2);
             if left >= right {
                 continue;
             }
@@ -126,5 +134,18 @@ mod tests {
         assert_eq!(c.px[0], 0x112233);
         assert_eq!(c.px[4], 0);
         assert_eq!(blend(0, 0xffffff, 128), 0x7f7f7f);
+        let mut c = Canvas::new(&mut pixels, 10, 10);
+        c.clip = Rect(2, 2, 3, 3);
+        c.rect(Rect(0, 0, 10, 10), 7);
+        c.pixel(9, 9, 7);
+        assert_eq!(c.px[2 * 10 + 2], 7);
+        assert_eq!(c.px[4 * 10 + 4], 7);
+        assert_eq!(c.px[5 * 10 + 5], 0);
+        assert_eq!(c.px[9 * 10 + 9], 0);
+        assert_eq!(Rect(0, 0, 4, 4).union(Rect(6, 2, 4, 4)), Rect(0, 0, 10, 6));
+        assert_eq!(
+            Rect(0, 0, 4, 4).intersect(Rect(2, 3, 4, 4)),
+            Rect(2, 3, 2, 1)
+        );
     }
 }

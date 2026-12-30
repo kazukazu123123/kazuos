@@ -16,6 +16,6 @@ Provide ELF loading from outside the initramfs, an expanded user-space runtime, 
 
 ## 4. Desktop
 
-Expand from the 4 registered apps to dynamic app registration and multiple windows in one process. Consider resizable windows, incremental redraw updates, recovery from client failure, a Japanese font and IME, persistent storage, a file manager, a settings app, and GPU acceleration.
+Expand from the 4 registered apps to dynamic app registration and multiple windows in one process. Consider resizable windows, recovery from client failure, a Japanese font and IME, persistent storage, a file manager, a settings app, and GPU acceleration.
 
 Keep the GUI as the standard startup and do not assume a CLI. Also consider separately a headless boot mode that does not require a GUI process. Keep the initialization kernel console and the desktop independent.

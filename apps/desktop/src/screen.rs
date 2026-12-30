@@ -4,7 +4,7 @@ use crate::{
     shell::{self, CLOCK_W, TASKBAR},
 };
 use kazuos_abi::*;
-use kazuos_gui::{Canvas, GLYPH_H};
+use kazuos_gui::{Canvas, GLYPH_H, Rect};
 
 const CW: usize = 12;
 const CH: usize = 16;
@@ -37,7 +37,13 @@ pub struct Screen {
     pub x: i32,
     pub y: i32,
     last: (i32, i32),
-    dirty: bool,
+    // Region of `pixels` not yet written to the scanout. A drag only
+    // dirties the old and new window bounds, so presenting stays
+    // proportional to the window instead of the whole screen.
+    dirty: Option<Rect>,
+    // The taskbar strip in `pixels` was just recomposed without the
+    // clock, so its backdrop must be recaptured before drawing it.
+    taskbar_fresh: bool,
     second: u64,
     clock_bg: [u32; (CLOCK_W * GLYPH_H) as usize],
 }
@@ -63,14 +69,40 @@ impl Screen {
             x: w as i32 / 2,
             y: h as i32 / 2,
             last: (0, 0),
-            dirty: true,
+            dirty: None,
+            taskbar_fresh: false,
             second: 0,
             clock_bg: [0; (CLOCK_W * GLYPH_H) as usize],
         }
     }
-    pub fn compose(&mut self) {
-        self.pixels.copy_from_slice(self.wall);
-        self.dirty = true;
+    pub fn full(&self) -> Rect {
+        Rect(0, 0, self.w as i32, self.h as i32)
+    }
+    pub fn taskbar(&self) -> Rect {
+        Rect(0, self.h as i32 - TASKBAR, self.w as i32, TASKBAR)
+    }
+    fn clamp(&self, r: Rect) -> Rect {
+        r.intersect(self.full())
+    }
+    pub fn mark_dirty(&mut self, r: Rect) {
+        let r = self.clamp(r);
+        if !r.is_empty() {
+            self.dirty = Some(self.dirty.map_or(r, |d| d.union(r)));
+        }
+    }
+    pub fn mark_taskbar_fresh(&mut self) {
+        self.taskbar_fresh = true;
+    }
+    // Restore the wallpaper under a region that is about to be
+    // recomposed, and queue the region for presentation.
+    pub fn compose_region(&mut self, r: Rect) {
+        let r = self.clamp(r);
+        for y in r.1..r.1 + r.3 {
+            let at = (y as usize) * self.w + r.0 as usize;
+            let n = r.2 as usize;
+            self.pixels[at..at + n].copy_from_slice(&self.wall[at..at + n]);
+        }
+        self.mark_dirty(r);
     }
     pub fn motion(&mut self, dx: i16, dy: i16) {
         self.x = (self.x + i32::from(dx)).clamp(0, self.w as i32 - 1);
@@ -112,47 +144,65 @@ impl Screen {
         crate::now() / 1_000_000_000 != self.second
     }
 
-    // Save the blurred backdrop once per scene. A tick only changes the clock strip.
+    // Save the blurred backdrop once per taskbar recompose. A tick
+    // only changes the clock strip, which is queued as dirty.
     fn clock(&mut self) {
         self.second = crate::now() / 1_000_000_000;
         let w = CLOCK_W as usize;
         let y = self.h - ((TASKBAR + GLYPH_H) / 2) as usize;
         let start = (y + 1) * self.w - w;
-        if self.dirty {
+        if self.taskbar_fresh {
             for (i, row) in self.clock_bg.chunks_exact_mut(w).enumerate() {
                 let at = start + i * self.w;
                 row.copy_from_slice(&self.pixels[at..at + w]);
             }
+            self.taskbar_fresh = false;
         }
         let mut pixels = self.clock_bg;
         shell::clock(&mut Canvas::new(&mut pixels, CLOCK_W, GLYPH_H), self.second);
         for (i, row) in pixels.chunks_exact(w).enumerate() {
             let at = start + i * self.w;
             self.pixels[at..at + w].copy_from_slice(row);
-            if !self.dirty {
-                for (j, &color) in row.iter().enumerate() {
-                    self.put(self.w - w + j, y + i, color);
+        }
+        self.mark_dirty(Rect(self.w as i32 - CLOCK_W, y as i32, CLOCK_W, GLYPH_H));
+    }
+    fn write_region(&self, r: Rect) {
+        let r = self.clamp(r);
+        for y in r.1..r.1 + r.3 {
+            let at = (y as usize) * self.w + r.0 as usize;
+            let n = r.2 as usize;
+            if self.rgb {
+                for (j, &color) in self.pixels[at..at + n].iter().enumerate() {
+                    self.put(r.0 as usize + j, y as usize, color);
+                }
+            } else {
+                // The compositor exclusively owns the scanout aperture
+                // and the row lies inside it, in native GOP byte order,
+                // so a row copy is a plain framebuffer write.
+                unsafe {
+                    core::ptr::copy_nonoverlapping(
+                        self.pixels.as_ptr().add(at),
+                        (SCANOUT as *mut u32).add(y as usize * self.stride + r.0 as usize),
+                        n,
+                    )
                 }
             }
         }
     }
     pub fn present(&mut self) {
-        if self.dirty || self.tick() {
+        if self.taskbar_fresh || self.tick() {
             self.clock();
         }
-        if self.dirty {
-            for y in 0..self.h {
-                for x in 0..self.w {
-                    self.put(x, y, self.pixels[y * self.w + x])
+        let cursor = Rect(self.last.0, self.last.1, CW as i32, CH as i32);
+        match self.dirty.take() {
+            Some(r) => {
+                self.write_region(r);
+                // Erase the old cursor unless the region already did.
+                if cursor.intersect(r) != self.clamp(cursor) {
+                    self.write_region(cursor);
                 }
             }
-            self.dirty = false
-        } else {
-            for y in self.last.1 as usize..self.h.min(self.last.1 as usize + CH) {
-                for x in self.last.0 as usize..self.w.min(self.last.0 as usize + CW) {
-                    self.put(x, y, self.pixels[y * self.w + x])
-                }
-            }
+            None => self.write_region(cursor),
         }
         self.last = (self.x, self.y);
         for (j, row) in CURSOR_ROWS.iter().enumerate() {

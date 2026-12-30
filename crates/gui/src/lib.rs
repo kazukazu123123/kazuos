@@ -67,6 +67,32 @@ impl Rect {
     pub fn contains(self, x: i32, y: i32) -> bool {
         x >= self.0 && x < self.0 + self.2 && y >= self.1 && y < self.1 + self.3
     }
+    pub fn is_empty(self) -> bool {
+        self.2 <= 0 || self.3 <= 0
+    }
+    pub fn intersects(self, other: Rect) -> bool {
+        !self.intersect(other).is_empty()
+    }
+    pub fn intersect(self, other: Rect) -> Rect {
+        let x = self.0.max(other.0);
+        let y = self.1.max(other.1);
+        let right = (self.0 + self.2).min(other.0 + other.2);
+        let bottom = (self.1 + self.3).min(other.1 + other.3);
+        Rect(x, y, (right - x).max(0), (bottom - y).max(0))
+    }
+    pub fn union(self, other: Rect) -> Rect {
+        if self.is_empty() {
+            return other;
+        }
+        if other.is_empty() {
+            return self;
+        }
+        let x = self.0.min(other.0);
+        let y = self.1.min(other.1);
+        let right = (self.0 + self.2).max(other.0 + other.2);
+        let bottom = (self.1 + self.3).max(other.1 + other.3);
+        Rect(x, y, right - x, bottom - y)
+    }
 }
 /// Fire only on release inside the control where the press began.
 #[derive(Default)]
