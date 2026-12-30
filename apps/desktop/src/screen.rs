@@ -138,7 +138,10 @@ impl Screen {
         }
     }
     pub fn next_tick(&self) -> u64 {
-        ((self.second + 1) * 1_000_000_000).saturating_sub(crate::now())
+        // Wake at the next 500 ms boundary for the Task Manager timer
+        // and the per-second clock.
+        let now = crate::now();
+        ((now / 500_000_000 + 1) * 500_000_000).saturating_sub(now)
     }
     pub fn tick(&self) -> bool {
         crate::now() / 1_000_000_000 != self.second

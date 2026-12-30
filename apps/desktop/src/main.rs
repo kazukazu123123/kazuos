@@ -32,7 +32,10 @@ pub extern "sysv64" fn _start(_: u64) -> ! {
     let mut last_poll = 0;
     loop {
         let mut redraw = wm.replies();
-        let second = now() / 1_000_000_000;
+        // Poll twice a second so Task Manager refreshes on a fixed
+        // 500 ms timer. The taskbar clock still updates per second
+        // inside Screen::present.
+        let second = now() / 500_000_000;
         if second != last_poll {
             last_poll = second;
             redraw |= wm.tick();

@@ -17,7 +17,6 @@ const BAR_W: i32 = 10;
 // delta over a sampling window divided by the elapsed wall time in
 // ticks, so idle time is included in the denominator.
 const TICKS_PER_SEC: u128 = 3_579_545;
-const SAMPLE_NS: u64 = 500_000_000;
 
 #[derive(Clone, Copy, Default)]
 struct Process {
@@ -44,9 +43,8 @@ struct Manager {
     dragging: bool,
     end_enabled: bool,
     // Previous tick sample keyed by PID and image, with its monotonic
-    // timestamp. Pointer events refresh the list far more often than
-    // the sampling window, so the last computed percent is kept in
-    // shown and reused between samples.
+    // timestamp. The list refreshes only on the 500 ms timer PAINT,
+    // never on input events, so each refresh is one sampling window.
     prev: Vec<(u64, usize, u64)>,
     prev_at: u64,
     shown: Vec<(u64, Option<u32>)>,
@@ -95,8 +93,10 @@ impl Manager {
             self.prev_at = now;
             return;
         }
-        if now.saturating_sub(self.prev_at) >= SAMPLE_NS {
-            let elapsed = (u128::from(now - self.prev_at) * TICKS_PER_SEC / 1_000_000_000).max(1);
+        {
+            let elapsed = (u128::from(now.saturating_sub(self.prev_at)) * TICKS_PER_SEC
+                / 1_000_000_000)
+                .max(1);
             self.shown.clear();
             for p in &self.rows {
                 let cpu = self
@@ -196,7 +196,12 @@ impl Manager {
                 self.selected = None;
             }
         }
-        self.refresh();
+        // Input events only redraw the rows already shown. Process
+        // enumeration and CPU sampling happen solely on the timer
+        // PAINT the desktop sends every 500 ms.
+        if event & 255 == PAINT {
+            self.refresh();
+        }
         self.scroll = self.scroll.min(self.max_scroll(c));
         c.fill(0x161c26);
         for (x, s) in [
