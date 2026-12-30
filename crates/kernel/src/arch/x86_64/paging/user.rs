@@ -1,11 +1,7 @@
 use super::{ADDRESS, Frames, PAGE, PRESENT, RO, RW, RX, Tables, W, current_root};
 use crate::bsp::Cell;
-use alloc::{
-    collections::{BTreeMap, BTreeSet},
-    rc::Rc,
-    vec::Vec,
-};
-use kazuos_abi::{AGAIN, HEAP_BASE, HEAP_END, INVALID, SHARED_BASE, SLOT_SIZE, SURFACE_SLOTS};
+use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
+use kazuos_abi::{AGAIN, HEAP_BASE, HEAP_END, INVALID, SHARED_BASE, SHARED_END, SURFACE_STRIDE};
 
 pub const BASE: u64 = 0x4000_0000_0000;
 pub const END: u64 = BASE + 512 * PAGE;
@@ -14,7 +10,7 @@ const SLOT: usize = (BASE >> 39) as usize;
 
 // Walk only the private branch of the current CR3. Refuse large or supervisor entries.
 fn user_page(addr: u64) -> Option<u64> {
-    if !(BASE..BASE + (1 << 30)).contains(&addr) {
+    if !(BASE..BASE + (512 << 30)).contains(&addr) {
         return None;
     }
     let mut table = current_root();
@@ -51,17 +47,41 @@ pub fn copy_bytes(start: u64, len: u64, out: &mut [u8]) -> Option<&[u8]> {
     }
     Some(result)
 }
-pub fn grant(index: u64) -> Option<(u64, u64)> {
-    if index >= SURFACE_SLOTS as u64 {
+// Surface grants, keyed by address space root and window ID. The Space
+// objects stay with the boot task, so the syscall path resolves a grant
+// here instead of borrowing a Space. ID 0 means the caller's own
+// writable surface, which is how a client finds its drawing buffer
+// without knowing the desktop-chosen window ID. A caller with no
+// writable surface falls back to an explicit grant with ID 0, which
+// is the read-only peer of the initial shared page.
+#[derive(Clone, Copy)]
+struct Grant {
+    va: u64,
+    pages: u64,
+    writable: bool,
+}
+static GRANTS: Cell<BTreeMap<(u64, u64), Grant>> = Cell::new(BTreeMap::new());
+
+pub fn grant(id: u64) -> Option<(u64, u64)> {
+    let root = current_root();
+    let found = GRANTS.with(|grants| {
+        if id == 0 {
+            grants
+                .iter()
+                .find(|((r, _), g)| *r == root && g.writable)
+                .map(|(_, g)| *g)
+                .or_else(|| grants.get(&(root, 0)).copied())
+        } else {
+            grants.get(&(root, id)).copied()
+        }
+    })?;
+    // The registry is kernel bookkeeping; confirm the first page is
+    // really mapped with the recorded writability before reporting it.
+    let first = user_page(found.va)?;
+    if (first & W != 0) != found.writable {
         return None;
     }
-    // The bound above keeps this inside the shared region of the layout.
-    let base = SHARED_BASE + index * SLOT_SIZE;
-    let first = user_page(base)?;
-    let pages = (0..512)
-        .take_while(|i| user_page(base + i * PAGE).is_some())
-        .count();
-    Some((pages as u64 * PAGE, (first & W != 0) as u64))
+    Some((found.va, (found.pages * PAGE) << 1 | found.writable as u64))
 }
 
 // Dynamic heap allocations, keyed by address space root. The Space
@@ -87,11 +107,34 @@ fn invlpg(va: u64) {
     unsafe { core::arch::asm!("invlpg [{}]", in(reg) va, options(nostack)) }
 }
 
-// Directory slot for a heap address in the active tables, or None when
-// the active root has no private user branch.
-fn heap_dir(va: u64) -> Option<*mut u64> {
+// Walk the active tables to the page directory entry for a heap
+// address, creating the directory when `create` is set. Created tables
+// are tracked in the heap space and returned at release.
+fn heap_dir(space: &mut HeapSpace, frames: &mut Frames, va: u64) -> Result<*mut u64, u64> {
+    let root = current_root();
+    // Tables are supervisor-owned, and user code cannot edit them.
+    unsafe {
+        let pdpt_entry = (root as *const u64).add(SLOT).read_volatile();
+        if pdpt_entry & (PRESENT | U | super::LARGE) != PRESENT | U {
+            return Err(INVALID);
+        }
+        let pdpt = (pdpt_entry & ADDRESS) as *mut u64;
+        let at = pdpt.add(((va - BASE) >> 30) as usize);
+        if at.read_volatile() == 0 {
+            let table = frames.alloc().ok_or(AGAIN)?;
+            space.tables.push(table);
+            (table as *mut u8).write_bytes(0, PAGE as usize);
+            at.write_volatile(table | PRESENT | U | W);
+        }
+        let pd = (at.read_volatile() & ADDRESS) as *mut u64;
+        Ok(pd.add(((va >> 21) & 511) as usize))
+    }
+}
+
+fn heap_leaf(va: u64) -> Option<*mut u64> {
     let mut table = current_root();
-    for shift in [39, 30] {
+    for shift in [39, 30, 21] {
+        // All levels are immutable kernel allocations in the identity map.
         let entry = unsafe {
             (table as *const u64)
                 .add(((va >> shift) & 511) as usize)
@@ -102,16 +145,7 @@ fn heap_dir(va: u64) -> Option<*mut u64> {
         }
         table = entry & ADDRESS;
     }
-    Some((table as *mut u64).wrapping_add(((va - BASE) >> 21) as usize))
-}
-
-fn heap_leaf(va: u64) -> Option<*mut u64> {
-    let dir = heap_dir(va)?;
-    let entry = unsafe { dir.read_volatile() };
-    if entry & (PRESENT | U | super::LARGE) != PRESENT | U {
-        return None;
-    }
-    Some(((entry & ADDRESS) as *mut u64).wrapping_add(((va >> 12) & 511) as usize))
+    Some((table as *mut u64).wrapping_add(((va >> 12) & 511) as usize))
 }
 
 fn map_heap_page(
@@ -120,7 +154,7 @@ fn map_heap_page(
     va: u64,
     physical: u64,
 ) -> Result<(), u64> {
-    let dir = heap_dir(va).ok_or(INVALID)?;
+    let dir = heap_dir(space, frames, va)?;
     // Tables are supervisor-owned, and user code cannot edit them.
     unsafe {
         if dir.read_volatile() == 0 {
@@ -274,10 +308,18 @@ fn reclaim_heap(root: u64, frames: &mut Frames) {
     }
 }
 
+struct Shared {
+    va: u64,
+    pages: Rc<Vec<u64>>,
+}
+
 pub struct Space {
     pages: Vec<u64>,
-    shared: BTreeMap<u64, Rc<Vec<u64>>>,
-    cache: BTreeSet<u64>,
+    shared: BTreeMap<u64, Shared>,
+    // Page directories by GiB index within the user branch. Index 0 is
+    // installed at creation; higher directories appear on demand as
+    // surfaces and heap regions are mapped, and stay for reuse.
+    dirs: BTreeMap<u64, u64>,
 }
 impl Space {
     pub fn root(&self) -> u64 {
@@ -287,7 +329,7 @@ impl Space {
         let mut space = Self {
             pages: Vec::new(),
             shared: BTreeMap::new(),
-            cache: BTreeSet::new(),
+            dirs: BTreeMap::new(),
         };
         for _ in 0..4 {
             let Some(p) = frames.alloc() else {
@@ -298,6 +340,7 @@ impl Space {
             unsafe { (p as *mut u8).write_bytes(0, PAGE as usize) }
             space.pages.push(p);
         }
+        space.dirs.insert(0, space.pages[2]);
         // Share supervisor-only PML4 entries and install one private 2 MiB window.
         unsafe {
             let root = space.root() as *mut u64;
@@ -345,7 +388,53 @@ impl Space {
         Ok(())
     }
 
-    // The private directory spans 1 GiB. Only inactive spaces may gain mappings.
+    // Leaf entry for an address in this inactive space, creating the
+    // page directory and leaf table on demand when `create` is set.
+    // Tables are supervisor-owned and tracked in `pages` for release;
+    // they stay mapped for reuse after individual pages are unmapped.
+    fn leaf(
+        &mut self,
+        frames: &mut Frames,
+        v: u64,
+        create: bool,
+    ) -> Result<Option<*mut u64>, &'static str> {
+        assert_ne!(current_root(), self.root());
+        let gib = (v - BASE) >> 30;
+        let pd = match self.dirs.get(&gib) {
+            Some(&pd) => pd,
+            None if create => {
+                let page = frames.alloc().ok_or("user table OOM")?;
+                self.pages.push(page);
+                // The identity map covers the new frame, with no live references.
+                unsafe {
+                    (page as *mut u8).write_bytes(0, PAGE as usize);
+                    (self.pages[1] as *mut u64)
+                        .add(gib as usize)
+                        .write(page | PRESENT | U | W);
+                }
+                self.dirs.insert(gib, page);
+                page
+            }
+            None => return Ok(None),
+        };
+        // Tables are supervisor-owned, and user code cannot edit descriptor addresses.
+        unsafe {
+            let entry = (pd as *mut u64).add(((v >> 21) & 511) as usize);
+            if entry.read() == 0 {
+                if !create {
+                    return Ok(None);
+                }
+                let page = frames.alloc().ok_or("user table OOM")?;
+                self.pages.push(page);
+                (page as *mut u8).write_bytes(0, PAGE as usize);
+                entry.write(page | PRESENT | U | W);
+            }
+            let table = entry.read() & ADDRESS;
+            Ok(Some((table as *mut u64).add(((v >> 12) & 511) as usize)))
+        }
+    }
+
+    // Only inactive spaces may gain mappings outside the private window.
     fn extra(
         &mut self,
         frames: &mut Frames,
@@ -353,20 +442,12 @@ impl Space {
         physical: u64,
         rights: u64,
     ) -> Result<(), &'static str> {
-        assert_ne!(current_root(), self.root());
-        if !(END..BASE + (1 << 30)).contains(&v) || !(v | physical).is_multiple_of(PAGE) {
+        if !(END..BASE + (512 << 30)).contains(&v) || !(v | physical).is_multiple_of(PAGE) {
             return Err("bad extra mapping");
         }
-        // Tables are supervisor-owned, and user code cannot edit descriptor addresses.
+        let slot = self.leaf(frames, v, true)?.expect("created leaf");
+        // The leaf table is supervisor-owned in the kernel direct map.
         unsafe {
-            let pd = (self.pages[2] as *mut u64).add(((v - BASE) >> 21) as usize);
-            if pd.read() == 0 {
-                let page = frames.alloc().ok_or("user table OOM")?;
-                self.pages.push(page);
-                (page as *mut u8).write_bytes(0, PAGE as usize);
-                pd.write(page | PRESENT | U | W)
-            }
-            let slot = ((pd.read() & ADDRESS) as *mut u64).add(((v >> 12) & 511) as usize);
             if slot.read() != 0 {
                 return Err("extra mapping collision");
             }
@@ -375,40 +456,52 @@ impl Space {
         Ok(())
     }
 
-    // Both processes must be inactive. Build the writable side first so a
-    // failed launch never leaves a partial mapping in the parked reader.
+    fn unmap_extra(&mut self, frames: &mut Frames, v: u64, count: u64) {
+        for i in 0..count {
+            let at = v + i * PAGE;
+            let slot = self
+                .leaf(frames, at, false)
+                .expect("leaf lookup")
+                .expect("tracked surface mapping");
+            // Only the supervisor can edit this private leaf entry.
+            unsafe { slot.write(0) }
+        }
+    }
+
+    // Both processes must be inactive. The surface address is allocated
+    // first-fit in the shared region from the reader's live grants, so
+    // the same address names the surface in both spaces and a closed
+    // window's address is reused by a later one. Physical memory, not
+    // the layout, is what runs out first.
     pub fn share(
         &mut self,
         reader: &mut Space,
         frames: &mut Frames,
-        index: u64,
+        id: u64,
         count: u64,
-        cache: bool,
     ) -> Result<(), &'static str> {
-        if !(1..=512).contains(&count) || index >= SURFACE_SLOTS as u64 {
+        if !(1..=512).contains(&count) {
             return Err("invalid grant");
         }
-        let slot = index as usize;
-        if self.shared.contains_key(&index) || reader.shared.contains_key(&index) {
+        if self.shared.contains_key(&id) || reader.shared.contains_key(&id) {
             return Err("grant already exists");
         }
-        if cache && !reader.cache.contains(&index) {
-            // The reader's snapshot cache pages for this slot are mapped on
-            // first use instead of being reserved up front, and stay mapped
-            // for reuse after the client closes. A private stable snapshot
-            // keeps client writes out of the scene.
-            for i in 0..kazuos_abi::SURFACE_PAGES {
-                let page = frames.alloc().ok_or("cache OOM")?;
-                reader.pages.push(page);
-                unsafe { (page as *mut u8).write_bytes(0, PAGE as usize) }
-                reader.extra(
-                    frames,
-                    kazuos_abi::CACHE + index * SLOT_SIZE + i * PAGE,
-                    page,
-                    RW,
-                )?;
+        let mut ranges: Vec<(u64, u64)> = reader
+            .shared
+            .values()
+            .chain(self.shared.values())
+            .map(|s| (s.va, s.va + SURFACE_STRIDE))
+            .collect();
+        ranges.sort_unstable();
+        let mut va = SHARED_BASE;
+        for (start, end) in ranges {
+            if va + SURFACE_STRIDE <= start {
+                break;
             }
-            reader.cache.insert(index);
+            va = va.max(end);
+        }
+        if va + SURFACE_STRIDE > SHARED_END {
+            return Err("shared address space exhausted");
         }
         let mut backing = Vec::new();
         for _ in 0..count {
@@ -423,59 +516,67 @@ impl Space {
             backing.push(p);
         }
         let pages = Rc::new(backing);
-        self.shared.insert(index, pages.clone());
-        let base = SHARED_BASE + index * SLOT_SIZE;
-        for (i, &p) in pages.iter().enumerate() {
-            self.extra(frames, base + i as u64 * PAGE, p, RW)?;
-        }
-        // Exactly one dedicated leaf table per 2 MiB reader slot. Publish
-        // the directory entry only after all read-only PTEs have been filled.
-        assert_ne!(reader.root(), current_root());
-        let dir = reader.grant_dir(slot);
-        // The private page directory is in the kernel direct map.
-        unsafe {
-            if dir.read() != 0 {
-                return Err("occupied reader slot");
-            }
-            let table = frames.alloc().ok_or("reader table OOM")?;
-            reader.pages.push(table);
-            (table as *mut u8).write_bytes(0, PAGE as usize);
+        let map = |space: &mut Space, rights: u64, frames: &mut Frames| {
             for (i, &p) in pages.iter().enumerate() {
-                (table as *mut u64).add(i).write(p | PRESENT | U | RO);
+                space.extra(frames, va + i as u64 * PAGE, p, rights)?;
             }
-            reader.shared.insert(index, pages);
-            dir.write(table | PRESENT | U | W);
+            Ok::<(), &'static str>(())
+        };
+        if let Err(e) = map(self, RW, frames) {
+            self.unmap_extra(frames, va, count);
+            for page in Rc::into_inner(pages).expect("unshared backing") {
+                frames.free(page).expect("shared rollback");
+            }
+            return Err(e);
         }
+        if let Err(e) = map(reader, RO, frames) {
+            reader.unmap_extra(frames, va, count);
+            self.unmap_extra(frames, va, count);
+            for page in Rc::into_inner(pages).expect("unshared backing") {
+                frames.free(page).expect("shared rollback");
+            }
+            return Err(e);
+        }
+        self.shared.insert(
+            id,
+            Shared {
+                va,
+                pages: pages.clone(),
+            },
+        );
+        reader.shared.insert(id, Shared { va, pages });
+        GRANTS.with(|grants| {
+            grants.insert(
+                (self.root(), id),
+                Grant {
+                    va,
+                    pages: count,
+                    writable: true,
+                },
+            );
+            grants.insert(
+                (reader.root(), id),
+                Grant {
+                    va,
+                    pages: count,
+                    writable: false,
+                },
+            );
+        });
         Ok(())
-    }
-
-    fn grant_dir(&self, slot: usize) -> *mut u64 {
-        let v = SHARED_BASE + slot as u64 * SLOT_SIZE;
-        (self.pages[2] as *mut u64).wrapping_add(((v - BASE) >> 21) as usize)
     }
 
     // This space is parked on another CR3. Its peer still owns the backing.
     // CR3 reload on resume invalidates the non-global user translation.
-    pub fn revoke_grant(&mut self, frames: &mut Frames, slot: usize) {
+    // Leaf tables stay mapped for reuse by a later surface at this address.
+    pub fn revoke_grant(&mut self, frames: &mut Frames, id: u64) {
         assert_ne!(current_root(), self.root());
-        let shared = self.shared.remove(&(slot as u64)).expect("shared grant");
-        assert_eq!(Rc::strong_count(&shared), 2);
-        let dir = self.grant_dir(slot);
-        // Only the supervisor can edit this private directory entry.
-        let table = unsafe { dir.replace(0) } & ADDRESS;
-        let pos = self
-            .pages
-            .iter()
-            .position(|&p| p == table)
-            .expect("reader table");
-        assert!(pos >= 4);
-        self.pages.swap_remove(pos);
-        frames.free(table).expect("reader table free");
-    }
-
-    pub fn cache_pages(&self) -> usize {
-        // Surface pages plus one leaf table per cached slot.
-        self.cache.len() * (kazuos_abi::SURFACE_PAGES as usize + 1)
+        let shared = self.shared.remove(&id).expect("shared grant");
+        assert_eq!(Rc::strong_count(&shared.pages), 2);
+        self.unmap_extra(frames, shared.va, shared.pages.len() as u64);
+        GRANTS.with(|grants| {
+            grants.remove(&(self.root(), id));
+        });
     }
 
     pub fn owned_bytes(&self) -> u64 {
@@ -507,11 +608,9 @@ impl Space {
             )?;
         }
         let scratch = u64::from(f.width) * u64::from(f.height) * 8;
-        if scratch > kazuos_abi::CACHE - kazuos_abi::WORK {
+        if scratch > 64 * 1024 * 1024 {
             return Err("display scratch too large");
         }
-        // Snapshot caches are mapped lazily at first grant, so unused
-        // surface slots cost nothing until a window actually exists.
         for off in (0..scratch).step_by(PAGE as usize) {
             let p = frames.alloc().ok_or("compositor OOM")?;
             self.pages.push(p);
@@ -529,10 +628,11 @@ impl Space {
             // Dynamic heap pages are reclaimed here, whether the process
             // freed them itself or not.
             reclaim_heap(root, frames);
+            GRANTS.with(|grants| grants.retain(|(r, _), _| *r != root));
         }
         // Reap after join; only the last address space returns the shared frames.
         for (_, region) in self.shared.into_iter() {
-            if let Some(pages) = Rc::into_inner(region) {
+            if let Some(pages) = Rc::into_inner(region.pages) {
                 for page in pages {
                     frames.free(page).expect("shared page")
                 }

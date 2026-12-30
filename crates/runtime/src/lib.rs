@@ -64,12 +64,15 @@ pub fn mem_free(ptr: *mut u8, pages: u64) -> bool {
     call(MEM_FREE, ptr as u64, pages).0 == 0
 }
 
-pub fn grant(i: usize, writable: bool) -> *mut u32 {
-    assert_eq!(
-        call(SURFACE_INFO, i as u64, 0),
-        (0, SURFACE_PAGES * 4096, writable as u64)
-    );
-    (SHARED_BASE + i as u64 * SLOT_SIZE) as *mut u32
+// Resolve a surface grant to its address. ID 0 is the caller's own
+// writable surface; a window ID names a grant in the caller's space,
+// which for the compositor is the read-only view of a client surface.
+pub fn grant(id: u64, writable: bool) -> *mut u32 {
+    let (status, va, packed) = call(SURFACE_INFO, id, 0);
+    assert_eq!(status, 0);
+    assert_eq!(packed, (SURFACE_PAGES * 4096) << 1 | writable as u64);
+    assert!((SHARED_BASE..SHARED_END).contains(&va));
+    va as *mut u32
 }
 
 // User processes are single-threaded, so a first-fit free list is

@@ -36,7 +36,7 @@ struct Task {
     status: u64,
     pid: u64,
     image: Option<usize>,
-    slot: Option<usize>,
+    slot: Option<u64>,
     bytes: u64,
     ticks: u64,
     inbox: crate::syscall::Inbox,
@@ -201,7 +201,7 @@ pub unsafe fn spawn_user(root: u64, entry: u64, user_stack: u64, pid: u64) -> Op
     })
 }
 
-pub fn describe(thread: &Thread, slot: Option<usize>, image: usize, bytes: u64) {
+pub fn describe(thread: &Thread, slot: Option<u64>, image: usize, bytes: u64) {
     RUN.with(|s| {
         let t = &mut s.slots[thread.0];
         t.slot = slot;
@@ -254,7 +254,7 @@ pub fn stop_client(thread: &Thread) {
     RUN.with(|s| {
         assert_ne!(thread.0, s.current);
         let t = &mut s.slots[thread.0];
-        assert!(t.slot.is_some_and(|slot| slot < kazuos_abi::SURFACE_SLOTS));
+        assert!(t.slot.is_some());
         assert!(matches!(
             t.state,
             State::Ready | State::Event(_) | State::Done

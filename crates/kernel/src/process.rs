@@ -129,7 +129,7 @@ pub fn run(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> Init {
     let mut left = load(kernel, frames, &image, elf).expect("load sender");
     let mut right = load(kernel, frames, &image, elf).expect("load responder");
     assert_ne!(left.root(), right.root());
-    left.share(&mut right, frames, 0, 1, false)
+    left.share(&mut right, frames, 0, 1)
         .expect("initial shared grant");
     log!(
         "INFO",

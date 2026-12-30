@@ -5,19 +5,10 @@ use kazuos_gui::{COMMIT, Canvas, SIZES, STOP};
 /// Run one application with its own writable surface. Only accept desktop commands.
 pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {
     let (w, h) = SIZES[index];
-    // The image index determines layout, not the surface assigned to this instance.
-    // The writable grant is this instance's surface; every other slot is
-    // either unmapped or the compositor's read-only view. The scan is
-    // bounded by the address layout, not by a window count.
-    let mut found = None;
-    for i in 0..SURFACE_SLOTS {
-        let (status, _, writable) = call(SURFACE_INFO, i as u64, 0);
-        if status == 0 && writable == 1 {
-            assert!(found.replace(i).is_none(), "multiple surfaces");
-        }
-    }
-    let slot = found.expect("missing surface");
-    let base = grant(slot, true);
+    // The image index determines layout, not the surface assigned to
+    // this instance. ID 0 resolves to this instance's writable surface;
+    // every other surface is unmapped in this address space.
+    let base = grant(0, true);
     assert_eq!(
         call(DEVICE_OPEN, MOUSE.as_ptr() as u64, MOUSE.len() as u64).0,
         DENIED

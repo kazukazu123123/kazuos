@@ -6,7 +6,7 @@ use crate::{
 use alloc::vec::Vec;
 use kazuos_abi::{
     AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, INVALID, NO_PROCESS,
-    SURFACE_PAGES, SURFACE_SLOTS,
+    SURFACE_PAGES,
 };
 use kazuos_abi::{ALREADY_RUNNING, TASKMGR};
 
@@ -15,14 +15,14 @@ use kazuos_abi::{ALREADY_RUNNING, TASKMGR};
 static TASK_MANAGER: Mutex<()> = Mutex::new(());
 static READY: Semaphore = Semaphore::new(0);
 static REPLY: Semaphore = Semaphore::new(0);
-static REQUEST: Cell<Option<(u64, usize, u64)>> = Cell::new(None);
+static REQUEST: Cell<Option<(u64, u64, u64)>> = Cell::new(None);
 static RESULT: Cell<u64> = Cell::new(0);
 
-pub fn request(op: u64, slot: u64, arg: u64) -> u64 {
-    if slot >= SURFACE_SLOTS as u64 {
+pub fn request(op: u64, id: u64, arg: u64) -> u64 {
+    if id == 0 {
         return INVALID;
     }
-    REQUEST.with(|req| assert!(req.replace((op, slot as usize, arg)).is_none()));
+    REQUEST.with(|req| assert!(req.replace((op, id, arg)).is_none()));
     READY.signal();
     REPLY.wait();
     RESULT.with(|result| *result)
@@ -33,7 +33,7 @@ pub fn desktop_exited() {
 }
 
 struct Child {
-    slot: usize,
+    id: u64,
     pid: u64,
     app: usize,
     // Kernel-owned, released on reap, including fault and forced exit.
@@ -41,9 +41,9 @@ struct Child {
     process: Process,
 }
 impl Child {
-    fn stop(self, reader: &mut Space, frames: &mut Frames, slot: usize) {
+    fn stop(self, reader: &mut Space, frames: &mut Frames, id: u64) {
         scheduler::stop_client(&self.process.thread);
-        reader.revoke_grant(frames, slot);
+        reader.revoke_grant(frames, id);
         let status = self.process.wait(frames);
         log!(
             "INFO",
@@ -65,9 +65,12 @@ struct Session<'a> {
     // Pinned stack pages at session start. Kernel stacks and their
     // page tables are permanent per spawned thread.
     stack_idle: usize,
+    // Desktop pages owned at session start. Surface page tables stay
+    // mapped for reuse, so growth past this is resident, not leaked.
+    owned_idle: u64,
 }
 impl Session<'_> {
-    fn launch(&mut self, slot: usize, app: usize) -> Result<u64, &'static str> {
+    fn launch(&mut self, id: u64, app: usize) -> Result<u64, &'static str> {
         if app >= APPS.len() {
             return Ok(INVALID);
         }
@@ -79,20 +82,14 @@ impl Session<'_> {
         } else {
             None
         };
-        if self.children.iter().any(|c| c.slot == slot) || self.next > u32::MAX as u64 {
-            return Err("slot busy or PID exhausted");
+        if self.children.iter().any(|c| c.id == id) || self.next > u32::MAX as u64 {
+            return Err("window ID busy or PID exhausted");
         }
         let path = alloc::format!("bin/{}", APPS[app]);
         let elf = archive::executable(archive_bytes(self.info), &path).ok_or("missing app")?;
         let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).ok_or("invalid ELF")?;
         let mut space = load(self.kernel, self.frames, &image, elf)?;
-        if let Err(e) = space.share(
-            &mut self.desktop.space,
-            self.frames,
-            slot as u64,
-            SURFACE_PAGES,
-            true,
-        ) {
+        if let Err(e) = space.share(&mut self.desktop.space, self.frames, id, SURFACE_PAGES) {
             space.release(self.frames);
             return Err(e);
         }
@@ -101,16 +98,16 @@ impl Session<'_> {
         let thread = interrupts::without_interrupts(|| {
             // The Child owns this CR3 until stop and join complete.
             let thread = unsafe { scheduler::spawn_user(space.root(), image.entry, END - 8, pid) }?;
-            scheduler::describe(&thread, Some(slot), app, bytes);
+            scheduler::describe(&thread, Some(id), app, bytes);
             Some(thread)
         });
         let Some(thread) = thread else {
-            self.desktop.space.revoke_grant(self.frames, slot);
+            self.desktop.space.revoke_grant(self.frames, id);
             space.release(self.frames);
-            return Err("thread slots exhausted");
+            return Err("thread creation failed");
         };
         self.children.push(Child {
-            slot,
+            id,
             pid,
             app,
             _singleton: singleton,
@@ -121,16 +118,16 @@ impl Session<'_> {
         Ok(pid)
     }
 
-    fn serve(&mut self, op: u64, slot: usize, arg: u64) -> u64 {
+    fn serve(&mut self, op: u64, id: u64, arg: u64) -> u64 {
         match op {
-            APP_LAUNCH => self.launch(slot, arg as usize).unwrap_or_else(|e| {
+            APP_LAUNCH => self.launch(id, arg as usize).unwrap_or_else(|e| {
                 log!("WARN", "launch {}: {}", APPS[arg as usize], e);
                 AGAIN
             }),
-            APP_TERMINATE if self.children.iter().any(|c| c.slot == slot && c.pid == arg) => {
-                let pos = self.children.iter().position(|c| c.slot == slot).unwrap();
+            APP_TERMINATE if self.children.iter().any(|c| c.id == id && c.pid == arg) => {
+                let pos = self.children.iter().position(|c| c.id == id).unwrap();
                 let child = self.children.swap_remove(pos);
-                child.stop(&mut self.desktop.space, self.frames, slot);
+                child.stop(&mut self.desktop.space, self.frames, id);
                 0
             }
             APP_TERMINATE => NO_PROCESS,
@@ -164,32 +161,33 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         children: Vec::new(),
         next: DESKTOP + 1,
         stack_idle: scheduler::stack_pages(),
+        owned_idle: 0,
     };
+    session.owned_idle = session.desktop.space.owned_bytes();
     loop {
         READY.wait();
-        let Some((op, slot, arg)) = REQUEST.with(Option::take) else {
+        let Some((op, id, arg)) = REQUEST.with(Option::take) else {
             break;
         };
-        let value = session.serve(op, slot, arg);
+        let value = session.serve(op, id, arg);
         if session.children.is_empty() {
-            // Snapshot cache pages stay mapped in the desktop for slot
-            // reuse, and its dynamic heap stays resident for the whole
-            // session, so account for both instead of expecting the
-            // exact idle frame count.
+            // Surface page tables stay mapped in the desktop for reuse,
+            // snapshots live in its dynamic heap, and kernel stacks are
+            // permanent, so account for all three instead of expecting
+            // the exact idle frame count.
             let (free, used) = session.frames.stats();
-            let permanent = (session.desktop.space.cache_pages()
-                + heap_pages(session.desktop.space.root())
-                + scheduler::stack_pages()
-                - session.stack_idle) as u64
-                * PAGE;
+            let permanent = (session.desktop.space.owned_bytes() - session.owned_idle) / PAGE
+                + heap_pages(session.desktop.space.root()) as u64
+                + (scheduler::stack_pages() - session.stack_idle) as u64;
+            let permanent = permanent * PAGE;
             assert_eq!((free + permanent, used - permanent), idle, "app frame leak");
         }
         RESULT.with(|r| *r = value);
         REPLY.signal();
     }
     for child in session.children {
-        let slot = child.slot;
-        child.stop(&mut session.desktop.space, session.frames, slot)
+        let id = child.id;
+        child.stop(&mut session.desktop.space, session.frames, id)
     }
     let code = session.desktop.wait(session.frames);
     assert_eq!(code, 0, "desktop failed");

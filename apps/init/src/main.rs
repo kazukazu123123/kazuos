@@ -31,7 +31,10 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
         }
         assert_eq!(call(IPC_RECEIVE, 0, 0).0, AGAIN);
     }
-    assert_eq!(call(SURFACE_INFO, 0, 0), (0, 4096, (id == 1) as u64));
+    assert_eq!(
+        call(SURFACE_INFO, 0, 0),
+        (0, SHARED_BASE, (4096 << 1) | (id == 1) as u64)
+    );
     assert_eq!(call(SURFACE_INFO, 1, 0).0, DENIED);
     // Dynamic heap pages: exact ranges only, zeroed on arrival, and a
     // Vec far larger than the static arena grows through MEM_ALLOC.

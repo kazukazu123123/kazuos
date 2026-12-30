@@ -23,19 +23,16 @@ pub const DESKTOP: u64 = 10;
 pub const DISPLAY_MODE: u64 = 12;
 pub const DISPLAY_PRESENT: u64 = 13;
 pub const BOOT_CLOCK: u64 = 14;
-pub const SCANOUT: u64 = 0x4000_2000_0000;
-pub const WORK: u64 = 0x4000_2400_0000;
-pub const CACHE: u64 = 0x4000_2800_0000;
+pub const SCANOUT: u64 = 0x4000_0000_0000 + (258 << 30);
+pub const WORK: u64 = 0x4000_0000_0000 + (259 << 30);
 mod apps;
 pub use apps::APPS;
-// Surface slots are address-space resources, independent of image indices
-// and window identity. A slot is allocated when a window opens and freed
-// when it closes, so the number of windows over time is unbounded. The
-// concurrent bound comes from the user address layout below: each surface
-// takes one 2 MiB stride in the shared region and one in the snapshot
-// cache region, and physical memory (608 KiB of surface plus the same
-// again for the snapshot) is exhausted long before the layout is.
-pub const SURFACE_SLOTS: usize = 192;
+// Window IDs are monotonic desktop-chosen values, independent of image
+// indices and of the address a surface happens to occupy. Surfaces are
+// allocated dynamically in the shared region below at a 2 MiB stride and
+// freed when the window closes, so concurrent windows are bounded by
+// physical memory (608 KiB of surface plus the compositor snapshot),
+// not by a fixed slot count in the address layout.
 pub const IPC_CAPACITY: usize = 16;
 pub const ALREADY_RUNNING: u64 = u64::MAX - 7;
 pub const fn process_data(bytes: u64, image: usize) -> u64 {
@@ -50,7 +47,7 @@ pub const CALCULATOR: usize = 1;
 pub const PAINT_APP: usize = 2;
 pub const TASKMGR: usize = 3;
 // Image indices for processes that are not launchable applications. These
-// share the image field of GET_PROCESS_INFO results, not the surface slots.
+// share the image field of GET_PROCESS_INFO results, not window IDs.
 pub const DESKTOP_IMAGE: usize = 4;
 pub const INIT_IMAGE: usize = 5;
 pub const IDLE_IMAGE: usize = 6;
@@ -63,13 +60,14 @@ pub const MEM_ALLOC: u64 = 20;
 pub const MEM_FREE: u64 = 21;
 pub const SURFACE_PAGES: u64 = 152;
 pub const SHARED_BASE: u64 = 0x4000_0020_0000;
-pub const SLOT_SIZE: u64 = 0x20_0000;
-// Dynamic heap region in the layout gap between the shared surface slots
-// and the compositor scanout. MEM_ALLOC maps private RW+NX pages here and
-// MEM_FREE unmaps them. The region is 126 MiB of address space per
-// process, so physical memory is exhausted long before the layout is.
-pub const HEAP_BASE: u64 = SHARED_BASE + SURFACE_SLOTS as u64 * SLOT_SIZE;
-pub const HEAP_END: u64 = SCANOUT;
+pub const SHARED_END: u64 = 0x4000_0000_0000 + (256 << 30);
+pub const SURFACE_STRIDE: u64 = 0x20_0000;
+// Dynamic heap region above the shared surface region. MEM_ALLOC maps
+// private RW+NX pages here and MEM_FREE unmaps them. The region is
+// 1 GiB of address space per process, so physical memory is exhausted
+// long before the layout is.
+pub const HEAP_BASE: u64 = SHARED_END;
+pub const HEAP_END: u64 = HEAP_BASE + (1 << 30);
 pub const DENIED: u64 = u64::MAX - 3;
 
 pub const UNKNOWN: u64 = u64::MAX;

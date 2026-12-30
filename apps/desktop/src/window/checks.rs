@@ -22,10 +22,13 @@ impl Manager {
     }
     pub fn verify_idle(&self) {
         assert!(self.windows.is_empty());
-        for slot in 0..SURFACE_SLOTS {
-            assert_eq!(call(SURFACE_INFO, slot as u64, 0).0, DENIED);
+        // No own writable surface, and no grant under any window ID the
+        // desktop has issued so far: closed surfaces are fully revoked.
+        assert_eq!(call(SURFACE_INFO, 0, 0).0, DENIED);
+        for id in 1..self.next_id {
+            assert_eq!(call(SURFACE_INFO, id as u64, 0).0, DENIED);
         }
-        assert_eq!(call(APP_LAUNCH, SURFACE_SLOTS as u64, 0).0, INVALID);
+        assert_eq!(call(APP_LAUNCH, 0, 0).0, INVALID);
         // Enumeration holds exactly idle, init and the desktop.
         let mut pids = [0; 4];
         for (index, slot) in pids.iter_mut().enumerate() {
@@ -123,7 +126,7 @@ impl Manager {
         );
         // Stable taskbar order: launcher, Notes, then Calculator. Buttons
         // are 136 px apart starting at x=6, so centers sit at 73/209/345
-        // for the first three entries; the exact slot IDs do not matter.
+        // for the first three entries; the exact window IDs do not matter.
         self.click(s, 345, bar);
         assert!(!self.visible(calc_id) && self.pid_of(calc_id) != 0);
         self.click(s, 345, bar);
@@ -166,12 +169,9 @@ impl Manager {
         self.event(s, Input::Key(62, true));
         self.start();
         assert_eq!(self.pid_of(taskmgr_id), manager);
-        // Singleton is by application identity, not by surface slot.
-        let free = (0..SURFACE_SLOTS)
-            .find(|id| self.win(*id).is_none())
-            .unwrap();
+        // Singleton is by application identity, not by window ID.
         assert_eq!(
-            call(APP_LAUNCH, free as u64, TASKMGR as u64).0,
+            call(APP_LAUNCH, self.next_id as u64, TASKMGR as u64).0,
             ALREADY_RUNNING
         );
         let Rect(x, y, _, _) = self.bounds(taskmgr_id);
@@ -253,20 +253,21 @@ impl Manager {
         assert_eq!(self.info_of(original).0, original);
         let taskmgr_id = self.id_of(TASKMGR);
         self.hide(taskmgr_id, true);
-        // Open well past the old seven-client limit and past the point
-        // where the desktop heap used to run out at 33 windows: forty
-        // client windows plus the task manager must all coexist.
-        while self.windows.len() < 40 {
-            self.event(s, Input::Key(59, true));
+        // Open well past the old seven-client limit, the 33-window
+        // desktop heap limit, and the 192 surface-slot layout limit:
+        // two hundred client windows plus the task manager must all
+        // coexist, bounded only by physical memory.
+        while self.windows.len() < 200 {
+            self.event(s, Input::Key(60, true));
             self.start();
             assert!(self.error.is_none(), "window limit still enforced");
         }
-        assert_eq!(self.windows.len(), 40);
+        assert_eq!(self.windows.len(), 200);
         self.event(s, Input::Key(62, true));
         self.start();
         let taskmgr_id = self.id_of(TASKMGR);
         assert_eq!(self.focus, Some(taskmgr_id));
-        assert_eq!(self.windows.len(), 41);
+        assert_eq!(self.windows.len(), 201);
         self.draw(s);
     }
 }

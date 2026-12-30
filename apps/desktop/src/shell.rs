@@ -3,9 +3,9 @@ use alloc::vec;
 use alloc::vec::Vec;
 use kazuos_gui::*;
 
-// The launcher uses a desktop-local ID one past the last surface slot, so
-// it can never collide with a client window ID.
-pub const LAUNCHER: usize = kazuos_abi::SURFACE_SLOTS;
+// The launcher uses a desktop-local ID that can never collide with a
+// client window ID, which count upward from 1.
+pub const LAUNCHER: usize = usize::MAX;
 pub const BORDER: i32 = 4;
 pub const TITLE: i32 = 28;
 pub const TASKBAR: i32 = 40;

@@ -12,7 +12,8 @@ use kazuos_gui::*;
 mod checks;
 const QUEUE: usize = 64;
 struct Window {
-    // The surface slot doubles as the stable window ID while it is open.
+    // Monotonic desktop-chosen ID, stable while the window is open and
+    // independent of the surface address the kernel allocated for it.
     id: usize,
     pid: u64,
     app: usize,
@@ -20,7 +21,7 @@ struct Window {
     visible: bool,
     busy: bool,
     source: *const u32,
-    snapshot: &'static mut [u32],
+    snapshot: Vec<u32>,
     queue: [u64; QUEUE],
     head: usize,
     len: usize,
@@ -84,6 +85,7 @@ pub struct Manager {
     order: Vec<usize>,
     focus: Option<usize>,
     tasks: Tasks,
+    next_id: usize,
     cascade: i32,
     drag: Option<(usize, i32, i32)>,
     capture: Option<usize>,
@@ -103,6 +105,7 @@ impl Manager {
             order: alloc::vec![LAUNCHER],
             focus: Some(LAUNCHER),
             tasks: Tasks::new(s.w as i32, s.h as i32),
+            next_id: 1,
             cascade: 0,
             armed: None,
             pressed: None,
@@ -226,28 +229,23 @@ impl Manager {
             self.win_mut(id).unwrap().enqueue(PAINT);
             return;
         }
-        // Allocate the lowest free surface slot. Slots are reused after a
-        // window closes, so only concurrent windows consume the layout.
-        let Some(id) = (0..SURFACE_SLOTS).find(|id| self.win(*id).is_none()) else {
-            self.error = Some("Window limit reached");
-            self.raise(LAUNCHER);
-            return;
-        };
+        // Window IDs count upward and are never reused, so a stale
+        // request can never name a later window. The kernel allocates
+        // the surface address dynamically; running out of physical
+        // memory is the only launch limit.
+        let id = self.next_id;
         let pid = call(APP_LAUNCH, id as u64, app as u64).0;
         if !(DESKTOP + 1..=u32::MAX as u64).contains(&pid) {
             self.error = Some("Cannot start application");
             self.raise(LAUNCHER);
             return;
         }
+        self.next_id += 1;
         let (w, h) = SIZES[app];
-        let capacity = (SURFACE_PAGES * 4096 / 4) as usize;
-        assert!((w * h) as usize <= capacity);
-        // Private, nonoverlapping cache slot mapped only for the compositor
-        // by the kernel at grant time.
-        let snapshot = unsafe {
-            core::slice::from_raw_parts_mut((CACHE + id as u64 * SLOT_SIZE) as *mut u32, capacity)
-        };
-        snapshot[..(w * h) as usize].fill(PANEL);
+        assert!((w * h) as u64 * 4 <= SURFACE_PAGES * 4096);
+        // Private snapshot in the compositor heap, sized to the app.
+        // A stable copy keeps client writes out of the scene.
+        let snapshot = alloc::vec![PANEL; (w * h) as usize];
         let (fw, fh) = (w + 2 * BORDER, h + TITLE + BORDER);
         let off = self.cascade * 24;
         self.cascade = (self.cascade + 1) % 16;
@@ -263,7 +261,7 @@ impl Manager {
             ),
             visible: false,
             busy: false,
-            source: os::grant(id, false),
+            source: os::grant(id as u64, false),
             snapshot,
             queue: [0; QUEUE],
             head: 0,
