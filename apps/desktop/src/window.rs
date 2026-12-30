@@ -67,6 +67,56 @@ fn cursor_for(edges: u8) -> Cursor {
         _ => Cursor::Normal,
     }
 }
+
+fn isqrt(n: i64) -> i64 {
+    let mut r = n;
+    let mut y = (r + 1) / 2;
+    while y < r {
+        r = y;
+        y = (r + n / r) / 2;
+    }
+    r
+}
+// Clamp a desired client size to the minimum, the screen, and the
+// fixed surface capacity. At the capacity limit a single-edge drag
+// clamps only the dragged dimension and leaves the other dimension
+// unchanged, so widening a window never shrinks its height. A
+// corner drag scales both dimensions proportionally, but never
+// below the size the drag started from in a growing direction.
+fn clamp_client_size(
+    desired: (i32, i32),
+    start: (i32, i32),
+    edges: u8,
+    max: (i32, i32),
+    capacity: i32,
+) -> (i32, i32) {
+    let w = desired.0.clamp(MIN_W, max.0);
+    let h = desired.1.clamp(MIN_H, max.1);
+    if w * h <= capacity {
+        return (w, h);
+    }
+    let horizontal = edges & (EDGE_L | EDGE_R) != 0;
+    let vertical = edges & (EDGE_T | EDGE_B) != 0;
+    match (horizontal, vertical) {
+        (true, false) => ((capacity / h).clamp(MIN_W, max.0), h),
+        (false, true) => (w, (capacity / w).clamp(MIN_H, max.1)),
+        _ => {
+            let low_w = w.min(start.0);
+            let low_h = h.min(start.1);
+            let mut w2 = (isqrt(capacity as i64 * w as i64 / h as i64) as i32).clamp(low_w, w);
+            let mut h2 = capacity / w2;
+            if h2 > h {
+                h2 = h;
+                w2 = capacity / h2;
+            }
+            if h2 < low_h {
+                h2 = low_h;
+                w2 = capacity / h2;
+            }
+            (w2, h2)
+        }
+    }
+}
 struct Window {
     // Monotonic desktop-chosen ID, stable while the window is open and
     // independent of the surface address the kernel allocated for it.
@@ -699,15 +749,13 @@ impl Manager {
         // reallocated, only the used region changes.
         let max_w = (s.w as i32).min(1024);
         let max_h = (s.h as i32 - TASKBAR).min(768);
-        let mut w = (r.2 - 2 * left).clamp(MIN_W, max_w);
-        let mut h = (r.3 - top - bottom).clamp(MIN_H, max_h);
-        let capacity = (SURFACE_PAGES * 1024) as i32;
-        if w * h > capacity {
-            h = (capacity / w).max(MIN_H);
-            if w * h > capacity {
-                w = capacity / h;
-            }
-        }
+        let (w, h) = clamp_client_size(
+            (r.2 - 2 * left, r.3 - top - bottom),
+            (start.2 - 2 * left, start.3 - top - bottom),
+            edges,
+            (max_w, max_h),
+            (SURFACE_PAGES * 1024) as i32,
+        );
         if edges & EDGE_L != 0 {
             r.0 = start.0 + start.2 - (w + 2 * left);
         }

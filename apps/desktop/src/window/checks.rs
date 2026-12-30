@@ -254,6 +254,41 @@ impl Manager {
                 assert!(cursor_for(EDGE_T) == Cursor::Vertical);
                 assert!(cursor_for(EDGE_L | EDGE_T) == Cursor::DiagonalNwSe);
                 assert!(cursor_for(EDGE_R | EDGE_T) == Cursor::DiagonalNeSw);
+                // At the surface capacity limit, widening keeps the
+                // height and heightening keeps the width. A corner
+                // drag scales both without shrinking either below
+                // the drag start.
+                let capacity = (SURFACE_PAGES * 1024) as i32;
+                assert_eq!(
+                    clamp_client_size((1024, 300), (400, 300), EDGE_R, (1024, 768), capacity),
+                    (capacity / 300, 300)
+                );
+                assert_eq!(
+                    clamp_client_size((400, 768), (400, 300), EDGE_B, (1024, 768), capacity),
+                    (400, capacity / 400)
+                );
+                let (w, h) = clamp_client_size(
+                    (800, 600),
+                    (400, 300),
+                    EDGE_R | EDGE_B,
+                    (1024, 768),
+                    capacity,
+                );
+                assert!(w > 400 && h > 300 && w * h <= capacity);
+                assert_eq!(
+                    clamp_client_size(
+                        (1024, 300),
+                        (400, 300),
+                        EDGE_R | EDGE_B,
+                        (1024, 768),
+                        capacity
+                    ),
+                    (capacity / 300, 300)
+                );
+                assert_eq!(
+                    clamp_client_size((10, 10), (400, 300), EDGE_R | EDGE_B, (1024, 768), capacity),
+                    (MIN_W, MIN_H)
+                );
                 let win = self.win_mut(paint_id).unwrap();
                 win.style = Style {
                     borderless: true,
@@ -271,6 +306,24 @@ impl Manager {
                 let shrunk = self.bounds(paint_id);
                 self.resize(paint_id, EDGE_R | EDGE_B, shrunk, 80, 40, s);
                 assert_eq!(self.win(paint_id).unwrap().size, size);
+                // Dragging far past the capacity limit from the
+                // right edge clamps the width and keeps the height.
+                let start = self.bounds(paint_id);
+                self.resize(paint_id, EDGE_R, start, 5000, 0, s);
+                let wide = self.win(paint_id).unwrap().size;
+                assert_eq!(wide.1, size.1);
+                assert_eq!(wide.0, capacity / size.1);
+                let wide_bounds = self.bounds(paint_id);
+                self.resize(paint_id, EDGE_R, wide_bounds, size.0 - wide.0, 0, s);
+                assert_eq!(self.win(paint_id).unwrap().size, size);
+                // From the left edge the right side stays anchored.
+                let start = self.bounds(paint_id);
+                self.resize(paint_id, EDGE_L, start, -5000, 0, s);
+                let grown = self.bounds(paint_id);
+                assert_eq!(grown.0 + grown.2, start.0 + start.2);
+                assert_eq!(self.win(paint_id).unwrap().size.1, size.1);
+                self.resize(paint_id, EDGE_L, grown, start.0 - grown.0, 0, s);
+                assert_eq!(self.bounds(paint_id), start);
                 self.win_mut(paint_id).unwrap().enqueue_paint();
             }
             self.start();
