@@ -1,50 +1,50 @@
 # KazuOS
 
-Rust nightly で作る x86-64 / UEFI 専用のデスクトップ OS。**Ring 3 のデスクトップから 4 つの GUI アプリを個別に起動**できる。ウィンドウ数に固定の上限はなく、同時に開ける数は物理メモリで決まる。独自のモノリシック寄りカーネルにメモリ管理と割り込み処理を置き、画面合成・ウィンドウ管理・入力配送はユーザー空間で実行する。旧 [KazuOS](https://github.com/kazukazu123123/kazuos-legacy) の ABI や他 OS とのバイナリ互換性は前提にしない。
+A desktop OS for x86-64 and UEFI, written in Rust nightly. **Four GUI apps can be launched individually from the Ring 3 desktop.** There is no fixed limit on the number of windows; how many can be open at once is bounded by physical memory. Memory management and interrupt handling live in a custom, mostly monolithic kernel, while compositing, window management, and input dispatch run in user space. Binary compatibility with the old [KazuOS](https://github.com/kazukazu123123/kazuos-legacy) ABI or with other operating systems is not a goal.
 
-## 起動する
+## Running
 
-rustup、ホストの Rust 用リンカ、QEMU x86-64、対応する非 Secure Boot 版の OVMF CODE / VARS を用意し、リポジトリのルートで実行する。
+Install rustup, a linker for host Rust, QEMU for x86-64, and matching non-Secure-Boot OVMF CODE / VARS files, then run the following from the repository root.
 
 ```sh
 cargo os-build
 cargo os-run
 ```
 
-初期化ログから格子柄の壁紙と中央の KazuOS ランチャーに切り替わったら起動完了。シリアルには初回描画後に **KazuOS READY** が出る。画面なしで起動を確認するには `cargo os-run --smoke`。終了は QEMU ウィンドウを閉じる。
+Boot is complete when the initialization log gives way to the grid-pattern wallpaper and the KazuOS launcher in the center. **KazuOS READY** is printed to the serial console after the first frame is drawn. To check boot without a display, use `cargo os-run --smoke`. Close the QEMU window to exit.
 
-### デスクトップの使い方
+### Using the desktop
 
-| 操作 | 動作 |
+| Action | Result |
 | --- | --- |
-| タスクバーの KazuOS または左 Windows キー | ランチャーを手前に出す |
-| F1 / F2 / F3 | Notes / Calculator / Paint をそれぞれ新しいプロセスで開く |
-| F4 / Ctrl + Shift + Esc | Task Manager を開く。既に起動中なら復元して手前に出す |
-| タイトルバーをドラッグ | ウィンドウ移動。アプリは右端の赤い x で閉じる |
-| タスクバーのアプリ名 | 手前なら最小化、それ以外なら表示・復元 |
-| Alt + Tab / Alt + F4 | 表示中のアプリを切り替え / 閉じる。ホスト側に捕捉される場合はマウスを使用 |
-| タスクバーの ^ / v（狭い画面のみ） | 前 / 次のページに切り替え |
+| KazuOS on the taskbar, or the left Windows key | Bring the launcher to the front |
+| F1 / F2 / F3 | Open Notes / Calculator / Paint, each as a new process |
+| F4 / Ctrl + Shift + Esc | Open Task Manager, or restore and raise it if it is already running |
+| Drag a title bar | Move the window. Close an app with the red x at the right end |
+| App name on the taskbar | Minimize if it is in front, otherwise show or restore it |
+| Alt + Tab / Alt + F4 | Switch between visible apps / close the current app. Use the mouse if the host captures these keys |
+| ^ / v on the taskbar (narrow screens only) | Switch to the previous / next page |
 
-`kazuos-legacy` のデスクトップを現行の Ring 3 環境に移植。ランチャーでアプリ名をクリックすると開く。タスクバー右端の `up` は起動からの経過時間。
+The `kazuos-legacy` desktop, ported to the current Ring 3 environment. Click an app name in the launcher to open it. The `up` value at the right end of the taskbar is the time since boot.
 
-Notes は US 配列での ASCII 追記・改行・末尾削除（最大 1024 バイト）。Calculator は整数の四則演算。Paint は色を選び左ドラッグで描く。**保存機能はない**。最小化では PID と内容を保持し、閉じるとプロセスを終了する。再起動は新しい PID と初期状態で始まる。
+Notes supports appending ASCII text, newlines, and deleting from the end on a US keyboard layout (up to 1024 bytes). Calculator does integer arithmetic. In Paint, pick a color and draw by dragging with the left button. **There is no save feature.** Minimizing keeps the PID and contents; closing ends the process. Relaunching starts with a new PID and initial state.
 
-Task Manager は PID、メモリ（KiB）、CPU ticks、名前を約 1 秒ごとに更新する。CPU ticks はスケジューラが積算した実行時間（3,579,545 ticks/秒）で、入力待ちなどで実行されない間は増えない。行を選んで **End task** を押すと、未保存の内容も含めてそのアプリを終了する。`idle`（PID 0）、`init`（PID 1）、`desktop`（PID 10）、`taskmgr` はこのボタンの対象外。
+Task Manager updates PID, memory (KiB), CPU ticks, and name about once a second. CPU ticks are execution time accumulated by the scheduler (3,579,545 ticks per second), and do not increase while a process is not running, such as when it is waiting for input. Select a row and press **End task** to terminate that app, including any unsaved contents. `idle` (PID 0), `init` (PID 1), `desktop` (PID 10), and `taskmgr` cannot be ended with this button.
 
-各 `apps/{init,desktop,notes,calculator,paint,taskmgr}` は別の Cargo パッケージと ELF。`init` がデスクトップの起動を要求し、セッション終了まで常駐する。`idle` は実行可能な他のスレッドがないときに待機するカーネルスレッド。
+Each of `apps/{init,desktop,notes,calculator,paint,taskmgr}` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
 
-Notes・Calculator・Paint は合計 7 個まで同時に開ける。同じアプリを複数開くとタイトルとタスクバーに `#PID` が付く。既存のウィンドウに戻るにはタスクバーをクリックする。別に Task Manager 専用の 1 枠を確保している。
+Notes, Calculator, and Paint can each be opened multiple times, with no fixed limit on the total number of windows. When the same app is open more than once, `#PID` is appended to its title and taskbar entry. Click the taskbar to return to an existing window. Task Manager is limited to a single instance.
 
 ```sh
 cargo os-test
 cargo os-image --release
 ```
 
-起動・スケジューリング・プロセス分離・IPC・共有バッファ・PS/2 の自動入力・GUI 操作を 2 構成で検証し、別 VM で Ring 3 とカーネルの保護違反を検査する。配布用の起動イメージは `target/os/release/kazuos.img`。実機用インストーラではない。
+These verify boot, scheduling, process isolation, IPC, shared buffers, automated PS/2 input, and GUI operation in two configurations, and check Ring 3 and kernel protection violations in a separate VM. The distributable boot image is `target/os/release/kazuos.img`. It is not an installer for real hardware.
 
-## 読む順番
+## Reading order
 
-1. [開発環境・コマンドとトラブル対応](docs/BUILDING.md)
-2. [実装済みの構造、ブート ABI と制約](docs/ARCHITECTURE.md)
-3. [今後の計画](docs/ROADMAP.md)
-4. [変更時の規則](AGENTS.md)
+1. [Development environment, commands, and troubleshooting](docs/BUILDING.md)
+2. [Implemented structure, boot ABI, and constraints](docs/ARCHITECTURE.md)
+3. [Future plans](docs/ROADMAP.md)
+4. [Rules for making changes](AGENTS.md)
