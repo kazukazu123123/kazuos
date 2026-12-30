@@ -164,7 +164,7 @@ impl Manager {
             assert!(pid > DESKTOP && bytes > SURFACE_PAGES * 4096 && ticks > 0);
         }
         for (row, name) in [(0, "idle"), (1, "init"), (2, "desktop"), (5, "paint")] {
-            self.check_label(taskmgr_id, 326, 53 + 16 * row, name, 0xe6ebf0, 0x161c26);
+            self.check_label(taskmgr_id, 316, 53 + 16 * row, name, 0xe6ebf0, 0x161c26);
         }
         self.event(s, Input::Key(62, true));
         self.start();
@@ -191,7 +191,7 @@ impl Manager {
         assert!(self.win(paint_id).is_none());
         assert_eq!(call(IPC_SEND, paint, STOP).0, NO_PROCESS);
         assert_eq!(self.focus, Some(taskmgr_id));
-        self.check_label(taskmgr_id, 326, 133, "taskmgr", 0xe6ebf0, 0x161c26);
+        self.check_label(taskmgr_id, 316, 133, "taskmgr", 0xe6ebf0, 0x161c26);
         self.event(s, Input::Key(61, true));
         self.start();
         let paint_id = self.id_of(PAINT_APP);

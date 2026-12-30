@@ -13,13 +13,23 @@ const ROW: i32 = 16;
 const FG: u32 = 0xe6ebf0;
 const DIM: u32 = 0x96a5b4;
 const BAR_W: i32 = 10;
+// CPU ticks are ACPI PM timer counts at this rate. Percent is the tick
+// delta over a sampling window divided by the elapsed wall time in
+// ticks, so idle time is included in the denominator.
+const TICKS_PER_SEC: u128 = 3_579_545;
+const SAMPLE_NS: u64 = 500_000_000;
 
 #[derive(Clone, Copy, Default)]
 struct Process {
     pid: u64,
+    image: usize,
     name: &'static str,
     memory: u64,
     ticks: u64,
+    // CPU use in tenths of a percent over the last sampling window.
+    // None until the process has been seen in two samples, which also
+    // covers new processes and PID reuse with a different image.
+    cpu: Option<u32>,
     protected: bool,
 }
 
@@ -33,6 +43,13 @@ struct Manager {
     scroll: usize,
     dragging: bool,
     end_enabled: bool,
+    // Previous tick sample keyed by PID and image, with its monotonic
+    // timestamp. Pointer events refresh the list far more often than
+    // the sampling window, so the last computed percent is kept in
+    // shown and reused between samples.
+    prev: Vec<(u64, usize, u64)>,
+    prev_at: u64,
+    shown: Vec<(u64, Option<u32>)>,
 }
 
 impl Manager {
@@ -53,15 +70,56 @@ impl Manager {
             };
             self.rows.push(Process {
                 pid,
+                image,
                 name,
                 memory,
                 ticks,
+                cpu: None,
                 protected: image >= DESKTOP_IMAGE || image == TASKMGR,
             });
         }
         self.rows.sort_unstable_by_key(|p| p.pid);
+        self.sample_cpu();
         if !self.rows.iter().any(|p| Some(p.pid) == self.selected) {
             self.selected = None;
+        }
+    }
+    fn sample_cpu(&mut self) {
+        let now = call(MONOTONIC_NS, 0, 0).0;
+        if self.prev_at == 0 {
+            self.prev = self
+                .rows
+                .iter()
+                .map(|p| (p.pid, p.image, p.ticks))
+                .collect();
+            self.prev_at = now;
+            return;
+        }
+        if now.saturating_sub(self.prev_at) >= SAMPLE_NS {
+            let elapsed = (u128::from(now - self.prev_at) * TICKS_PER_SEC / 1_000_000_000).max(1);
+            self.shown.clear();
+            for p in &self.rows {
+                let cpu = self
+                    .prev
+                    .iter()
+                    .find(|(pid, image, _)| *pid == p.pid && *image == p.image)
+                    .and_then(|(_, _, ticks)| p.ticks.checked_sub(*ticks))
+                    .map(|delta| ((u128::from(delta) * 1000 / elapsed).min(1000)) as u32);
+                self.shown.push((p.pid, cpu));
+            }
+            self.prev = self
+                .rows
+                .iter()
+                .map(|p| (p.pid, p.image, p.ticks))
+                .collect();
+            self.prev_at = now;
+        }
+        for p in &mut self.rows {
+            p.cpu = self
+                .shown
+                .iter()
+                .find(|(pid, _)| *pid == p.pid)
+                .and_then(|(_, cpu)| *cpu);
         }
     }
     fn visible_rows(c: &Canvas) -> usize {
@@ -143,9 +201,10 @@ impl Manager {
         c.px.fill(0x161c26);
         for (x, s) in [
             (12, "PID"),
-            (100, "Memory (KiB)"),
-            (212, "CPU ticks"),
-            (326, "Image"),
+            (76, "Memory (KiB)"),
+            (172, "CPU %"),
+            (228, "CPU ticks"),
+            (316, "Image"),
         ] {
             c.text(x, 18, FG, s);
         }
@@ -163,11 +222,19 @@ impl Manager {
             if Some(p.pid) == self.selected {
                 c.rect(Rect(8, y, c.w - 16 - BAR_W - 4, ROW), 0x2d4b69);
             }
-            for (x, v) in [(12, p.pid), (100, p.memory / 1024), (212, p.ticks)] {
+            for (x, v) in [(12, p.pid), (76, p.memory / 1024), (228, p.ticks)] {
                 let label = Label::<24>::format(format_args!("{}", v));
                 c.text(x, y + 1, if x == 12 { FG } else { DIM }, label.text());
             }
-            c.text(326, y + 1, FG, p.name);
+            match p.cpu {
+                Some(tenths) => {
+                    let label =
+                        Label::<16>::format(format_args!("{}.{}", tenths / 10, tenths % 10));
+                    c.text(172, y + 1, DIM, label.text());
+                }
+                None => c.text(172, y + 1, DIM, "-"),
+            }
+            c.text(316, y + 1, FG, p.name);
             if p.protected {
                 c.text(448, y + 1, DIM, "Protected")
             }
