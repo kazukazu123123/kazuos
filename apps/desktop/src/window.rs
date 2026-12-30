@@ -78,44 +78,60 @@ fn isqrt(n: i64) -> i64 {
     r
 }
 // Clamp a desired client size to the minimum, the screen, and the
-// fixed surface capacity. At the capacity limit a single-edge drag
-// clamps only the dragged dimension and leaves the other dimension
-// unchanged, so widening a window never shrinks its height. A
-// corner drag scales both dimensions proportionally, but never
-// below the size the drag started from in a growing direction.
+// fixed surface capacity. The two dimensions share one pixel
+// budget, so they cannot be clamped independently: at the limit,
+// growing one dimension must stop instead of shrinking the other.
+// The result is the point where the drag ray from the start size to
+// the desired size crosses the capacity boundary. A single-edge
+// drag therefore keeps the other dimension exactly, a corner drag
+// grows both dimensions along the drag direction, and dragging
+// further in the same direction leaves the size unchanged instead
+// of trading width for height.
 fn clamp_client_size(
     desired: (i32, i32),
     start: (i32, i32),
-    edges: u8,
     max: (i32, i32),
     capacity: i32,
 ) -> (i32, i32) {
-    let w = desired.0.clamp(MIN_W, max.0);
-    let h = desired.1.clamp(MIN_H, max.1);
-    if w * h <= capacity {
-        return (w, h);
+    let max = (max.0.max(MIN_W), max.1.max(MIN_H));
+    let desired = (desired.0.clamp(MIN_W, max.0), desired.1.clamp(MIN_H, max.1));
+    if desired.0 * desired.1 <= capacity {
+        return desired;
     }
-    let horizontal = edges & (EDGE_L | EDGE_R) != 0;
-    let vertical = edges & (EDGE_T | EDGE_B) != 0;
-    match (horizontal, vertical) {
-        (true, false) => ((capacity / h).clamp(MIN_W, max.0), h),
-        (false, true) => (w, (capacity / w).clamp(MIN_H, max.1)),
-        _ => {
-            let low_w = w.min(start.0);
-            let low_h = h.min(start.1);
-            let mut w2 = (isqrt(capacity as i64 * w as i64 / h as i64) as i32).clamp(low_w, w);
-            let mut h2 = capacity / w2;
-            if h2 > h {
-                h2 = h;
-                w2 = capacity / h2;
-            }
-            if h2 < low_h {
-                h2 = low_h;
-                w2 = capacity / h2;
-            }
-            (w2, h2)
+    let mut start = (start.0.clamp(MIN_W, max.0), start.1.clamp(MIN_H, max.1));
+    if start.0 * start.1 > capacity {
+        // Defensive only: a live window always fits its surface.
+        // Shrink the start size onto the boundary so the ray below
+        // starts from a feasible point.
+        start.0 =
+            (isqrt(capacity as i64 * start.0 as i64 / start.1 as i64) as i32).clamp(MIN_W, start.0);
+        start.1 = (capacity / start.0).clamp(MIN_H, start.1);
+        if start.0 * start.1 > capacity {
+            start.0 = capacity / start.1;
         }
     }
+    // Binary search the largest fraction of the start-to-desired
+    // segment whose size still fits the capacity. Feasibility is a
+    // prefix of the segment: the start fits, the desired size does
+    // not, and the pixel count crosses the boundary only once.
+    const SCALE: i64 = 1 << 20;
+    let at = |t: i64| {
+        (
+            start.0 + ((desired.0 - start.0) as i64 * t / SCALE) as i32,
+            start.1 + ((desired.1 - start.1) as i64 * t / SCALE) as i32,
+        )
+    };
+    let (mut lo, mut hi) = (0i64, SCALE);
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        let (w, h) = at(mid);
+        if w * h <= capacity {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    at(lo)
 }
 struct Window {
     // Monotonic desktop-chosen ID, stable while the window is open and
@@ -752,7 +768,6 @@ impl Manager {
         let (w, h) = clamp_client_size(
             (r.2 - 2 * left, r.3 - top - bottom),
             (start.2 - 2 * left, start.3 - top - bottom),
-            edges,
             (max_w, max_h),
             (SURFACE_PAGES * 1024) as i32,
         );

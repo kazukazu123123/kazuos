@@ -256,39 +256,78 @@ impl Manager {
                 assert!(cursor_for(EDGE_R | EDGE_T) == Cursor::DiagonalNeSw);
                 // At the surface capacity limit, widening keeps the
                 // height and heightening keeps the width. A corner
-                // drag scales both without shrinking either below
-                // the drag start.
+                // drag stops where the drag ray crosses the capacity
+                // boundary, so dragging further in the same direction
+                // never trades width for height.
                 let capacity = (SURFACE_PAGES * 1024) as i32;
                 assert_eq!(
-                    clamp_client_size((1024, 300), (400, 300), EDGE_R, (1024, 768), capacity),
+                    clamp_client_size((1024, 300), (400, 300), (1024, 768), capacity),
                     (capacity / 300, 300)
                 );
                 assert_eq!(
-                    clamp_client_size((400, 768), (400, 300), EDGE_B, (1024, 768), capacity),
+                    clamp_client_size((400, 768), (400, 300), (1024, 768), capacity),
                     (400, capacity / 400)
                 );
-                let (w, h) = clamp_client_size(
-                    (800, 600),
-                    (400, 300),
-                    EDGE_R | EDGE_B,
-                    (1024, 768),
-                    capacity,
-                );
-                assert!(w > 400 && h > 300 && w * h <= capacity);
                 assert_eq!(
-                    clamp_client_size(
-                        (1024, 300),
-                        (400, 300),
-                        EDGE_R | EDGE_B,
-                        (1024, 768),
-                        capacity
-                    ),
+                    clamp_client_size((800, 600), (400, 300), (1024, 768), capacity),
+                    (455, 341)
+                );
+                assert_eq!(
+                    clamp_client_size((1024, 300), (400, 300), (1024, 768), capacity),
                     (capacity / 300, 300)
                 );
                 assert_eq!(
-                    clamp_client_size((10, 10), (400, 300), EDGE_R | EDGE_B, (1024, 768), capacity),
+                    clamp_client_size((10, 10), (400, 300), (1024, 768), capacity),
                     (MIN_W, MIN_H)
                 );
+                // Regression: from the Notes size, a corner drag used
+                // to grow the width and then shrink it back toward
+                // the start width as the mouse moved further down.
+                // Along one drag direction the clamped size is now
+                // stable once the boundary is reached.
+                let notes = (464, 304);
+                assert_eq!(
+                    clamp_client_size((700, 500), notes, (1024, 760), capacity),
+                    (484, 321)
+                );
+                assert_eq!(
+                    clamp_client_size((1024, 760), notes, (1024, 760), capacity),
+                    (484, 321)
+                );
+                assert_eq!(
+                    clamp_client_size((492, 326), notes, (1024, 760), capacity),
+                    (485, 320)
+                );
+                assert_eq!(
+                    clamp_client_size((520, 349), notes, (1024, 760), capacity),
+                    (485, 320)
+                );
+                // Exhaustive clamp invariants over a coarse grid:
+                // the result fits the capacity, stays inside the
+                // minimum and maximum, and lies between the start
+                // size and the clamped desired size in each
+                // dimension, so no dimension ever moves against the
+                // drag direction or past the start size.
+                for sw in (MIN_W..=1024).step_by(37) {
+                    for sh in (MIN_H..=760).step_by(41) {
+                        if sw * sh > capacity {
+                            continue;
+                        }
+                        for dw in (0..1400).step_by(53) {
+                            for dh in (0..1000).step_by(47) {
+                                let (w, h) =
+                                    clamp_client_size((dw, dh), (sw, sh), (1024, 760), capacity);
+                                assert!((MIN_W..=1024).contains(&w));
+                                assert!((MIN_H..=760).contains(&h));
+                                assert!(w * h <= capacity);
+                                let cw = dw.clamp(MIN_W, 1024);
+                                let ch = dh.clamp(MIN_H, 760);
+                                assert!(w >= sw.min(cw) && w <= sw.max(cw));
+                                assert!(h >= sh.min(ch) && h <= sh.max(ch));
+                            }
+                        }
+                    }
+                }
                 let win = self.win_mut(paint_id).unwrap();
                 win.style = Style {
                     borderless: true,
