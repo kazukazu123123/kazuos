@@ -21,7 +21,7 @@ struct Paint {
 }
 impl Paint {
     fn frame(&mut self, event: u64, c: &mut Canvas) {
-        if event == PAINT {
+        if event & 255 == PAINT {
             c.fill(WHITE);
             *self = Self::default()
         }

@@ -43,6 +43,25 @@ pub const POINTER: u64 = 6;
 // Client to compositor: bit 8 requests backdrop blur behind the
 // transparent parts of the window surface. Default is off.
 pub const SET_BLUR: u64 = 7;
+// Client to compositor: style bits in bits 8 and up.
+pub const SET_STYLE: u64 = 8;
+pub const STYLE_BORDERLESS: u64 = 1 << 8;
+pub const STYLE_TITLEBAR: u64 = 1 << 9;
+pub const STYLE_MOVABLE: u64 = 1 << 10;
+pub const STYLE_RESIZABLE: u64 = 1 << 11;
+
+// PAINT carries the current client size so a resized window can
+// redraw at its new dimensions within the fixed surface capacity.
+pub fn paint(w: i32, h: i32) -> u64 {
+    PAINT | ((w as u16 as u64) << 8) | ((h as u16 as u64) << 24)
+}
+pub fn paint_size(event: u64) -> Option<(i32, i32)> {
+    if event & 255 != PAINT {
+        return None;
+    }
+    let (w, h) = ((event >> 8) as u16 as i32, (event >> 24) as u16 as i32);
+    (w > 0 && h > 0).then_some((w, h))
+}
 pub const WHITE: u32 = 0xffffff;
 pub const INK: u32 = 0;
 pub const PANEL: u32 = 0xe8e8e8;

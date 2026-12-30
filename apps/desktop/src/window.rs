@@ -2,7 +2,7 @@ use crate::shell::{self, BORDER, LAUNCHER, TASKBAR, TITLE, Tasks};
 use crate::{
     input::Input,
     os::{self, call},
-    screen::Screen,
+    screen::{Cursor, Screen},
 };
 use alloc::vec::Vec;
 use kazuos_abi::*;
@@ -11,6 +11,62 @@ use kazuos_gui::*;
 #[cfg(feature = "selftest")]
 mod checks;
 const QUEUE: usize = 64;
+const EDGE: i32 = 6;
+const MIN_W: i32 = 160;
+const MIN_H: i32 = 100;
+
+#[derive(Clone, Copy, PartialEq)]
+struct Style {
+    borderless: bool,
+    titlebar: bool,
+    movable: bool,
+    resizable: bool,
+}
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            borderless: false,
+            titlebar: true,
+            movable: true,
+            resizable: true,
+        }
+    }
+}
+#[derive(Clone, Copy)]
+enum Drag {
+    Move(usize, i32, i32),
+    Resize(usize, u8, Rect, i32, i32),
+}
+// Edge bitmask for resize hit testing.
+const EDGE_L: u8 = 1;
+const EDGE_R: u8 = 2;
+const EDGE_T: u8 = 4;
+const EDGE_B: u8 = 8;
+fn edge_at(r: Rect, x: i32, y: i32) -> u8 {
+    let mut edges = 0;
+    if x < r.0 + EDGE {
+        edges |= EDGE_L;
+    }
+    if x >= r.0 + r.2 - EDGE {
+        edges |= EDGE_R;
+    }
+    if y < r.1 + EDGE {
+        edges |= EDGE_T;
+    }
+    if y >= r.1 + r.3 - EDGE {
+        edges |= EDGE_B;
+    }
+    edges
+}
+fn cursor_for(edges: u8) -> Cursor {
+    match edges {
+        e if e == EDGE_L | EDGE_T || e == EDGE_R | EDGE_B => Cursor::DiagonalNwSe,
+        e if e == EDGE_R | EDGE_T || e == EDGE_L | EDGE_B => Cursor::DiagonalNeSw,
+        e if e & (EDGE_L | EDGE_R) != 0 => Cursor::Horizontal,
+        e if e & (EDGE_T | EDGE_B) != 0 => Cursor::Vertical,
+        _ => Cursor::Normal,
+    }
+}
 struct Window {
     // Monotonic desktop-chosen ID, stable while the window is open and
     // independent of the surface address the kernel allocated for it.
@@ -18,6 +74,8 @@ struct Window {
     pid: u64,
     app: usize,
     bounds: Rect,
+    size: (i32, i32),
+    style: Style,
     visible: bool,
     busy: bool,
     source: *const u32,
@@ -32,6 +90,13 @@ struct Window {
 }
 impl Window {
     fn enqueue(&mut self, event: u64) {
+        if self.len > 0 && event & 255 == PAINT {
+            let last = &mut self.queue[(self.head + self.len - 1) % QUEUE];
+            if *last & 255 == PAINT {
+                *last = event;
+                return;
+            }
+        }
         if self.len > 1 && event & 255 == POINTER {
             let last = &mut self.queue[(self.head + self.len - 1) % QUEUE];
             if *last & 255 == POINTER && *last >> 40 == event >> 40 {
@@ -44,6 +109,23 @@ impl Window {
         }
         self.queue[(self.head + self.len) % QUEUE] = event;
         self.len += 1;
+    }
+    fn enqueue_paint(&mut self) {
+        self.enqueue(paint(self.size.0, self.size.1))
+    }
+    // Left, top and bottom frame insets for the current style.
+    fn insets(&self) -> (i32, i32, i32) {
+        if self.style.borderless {
+            (0, 0, 0)
+        } else if self.style.titlebar {
+            (BORDER, TITLE, BORDER)
+        } else {
+            (BORDER, BORDER, BORDER)
+        }
+    }
+    fn client_rect(&self, r: Rect) -> Rect {
+        let (left, top, _) = self.insets();
+        Rect(r.0 + left, r.1 + top, self.size.0, self.size.1)
     }
     fn dispatch(&mut self) {
         if self.busy || self.len == 0 {
@@ -60,7 +142,7 @@ impl Window {
         assert!(self.busy && self.pid != 0);
         // A client has no new drawing request until its reply is copied.
         // Never trust it to provide a buffer address, length or stride.
-        let (w, h) = SIZES[self.app];
+        let (w, h) = self.size;
         self.opaque = true;
         for (i, d) in self.snapshot[..(w * h) as usize].iter_mut().enumerate() {
             *d = unsafe { self.source.add(i).read_volatile() };
@@ -69,8 +151,9 @@ impl Window {
         self.busy = false;
     }
     fn draw(&self, c: &mut Canvas, r: Rect) {
-        let (w, h) = SIZES[self.app];
-        let (x, y) = (r.0 + BORDER, r.1 + TITLE);
+        let (w, h) = self.size;
+        let client = self.client_rect(r);
+        let (x, y) = (client.0, client.1);
         if self.blur && !self.opaque {
             shell::blur_region(c, Rect(x, y, w, h));
         }
@@ -103,7 +186,7 @@ pub struct Manager {
     tasks: Tasks,
     next_id: usize,
     cascade: i32,
-    drag: Option<(usize, i32, i32)>,
+    drag: Option<Drag>,
     capture: Option<usize>,
     armed: Option<usize>,
     pressed: Option<usize>,
@@ -212,6 +295,33 @@ impl Manager {
                 }
                 continue;
             }
+            if msg & 255 == SET_STYLE {
+                let style = Style {
+                    borderless: msg & STYLE_BORDERLESS != 0,
+                    titlebar: msg & STYLE_TITLEBAR != 0,
+                    movable: msg & STYLE_MOVABLE != 0,
+                    resizable: msg & STYLE_RESIZABLE != 0,
+                };
+                let win = self.win_mut(i).unwrap();
+                if win.style != style {
+                    let old = win.bounds;
+                    let client = win.client_rect(old);
+                    win.style = style;
+                    let (left, top, bottom) = win.insets();
+                    win.bounds = Rect(
+                        client.0 - left,
+                        client.1 - top,
+                        win.size.0 + 2 * left,
+                        win.size.1 + top + bottom,
+                    );
+                    let new = win.bounds;
+                    if self.visible(i) {
+                        self.invalidate(old.union(new));
+                        changed = true;
+                    }
+                }
+                continue;
+            }
             if msg & 255 == SET_BLUR {
                 let on = msg >> 8 & 1 != 0;
                 if self.win(i).unwrap().blur != on {
@@ -263,7 +373,7 @@ impl Manager {
             .iter_mut()
             .find(|w| w.app == TASKMGR && w.visible)
         {
-            w.enqueue(PAINT)
+            w.enqueue_paint()
         }
         changed
     }
@@ -294,7 +404,7 @@ impl Manager {
             && let Some(id) = self.windows.iter().find(|w| w.app == TASKMGR).map(|w| w.id)
         {
             self.raise(id);
-            self.win_mut(id).unwrap().enqueue(PAINT);
+            self.win_mut(id).unwrap().enqueue_paint();
             return;
         }
         // Window IDs count upward and are never reused, so a stale
@@ -329,6 +439,8 @@ impl Manager {
                 fw,
                 fh,
             ),
+            size: (w, h),
+            style: Style::default(),
             visible: false,
             busy: false,
             source: os::grant(id as u64, false),
@@ -339,7 +451,7 @@ impl Manager {
             head: 0,
             len: 0,
         };
-        win.enqueue(PAINT);
+        win.enqueue_paint();
         win.dispatch();
         self.windows.push(win);
         self.order.push(id);
@@ -351,7 +463,7 @@ impl Manager {
                 .iter_mut()
                 .find(|w| w.app == TASKMGR && w.visible)
         {
-            w.enqueue(PAINT)
+            w.enqueue_paint()
         }
     }
     fn raise(&mut self, i: usize) {
@@ -397,10 +509,12 @@ impl Manager {
                     .iter_mut()
                     .find(|w| w.app == TASKMGR && w.visible)
             {
-                w.enqueue(PAINT)
+                w.enqueue_paint()
             }
         }
-        if self.drag.is_some_and(|(id, _, _)| id == i) {
+        if self.drag.is_some_and(|d| match d {
+            Drag::Move(id, ..) | Drag::Resize(id, ..) => id == i,
+        }) {
             self.drag = None
         }
         if self.capture == Some(i) {
@@ -437,25 +551,38 @@ impl Manager {
         };
         self.raise(i);
         let r = self.bounds(i);
-        if i != LAUNCHER && shell::close_rect(r).contains(x, y) {
-            self.hide(i, true)
-        } else if y < r.1 + TITLE {
-            self.drag = Some((i, x - r.0, y - r.1))
-        } else if Rect(
-            r.0 + BORDER,
-            r.1 + TITLE,
-            r.2 - 2 * BORDER,
-            r.3 - TITLE - BORDER,
-        )
-        .contains(x, y)
-        {
-            self.capture = Some(i);
-            if i == LAUNCHER {
+        if i == LAUNCHER {
+            if y < r.1 + TITLE {
+                self.drag = Some(Drag::Move(i, x - r.0, y - r.1))
+            } else if Rect(
+                r.0 + BORDER,
+                r.1 + TITLE,
+                r.2 - 2 * BORDER,
+                r.3 - TITLE - BORDER,
+            )
+            .contains(x, y)
+            {
+                self.capture = Some(i);
                 self.armed = self.launcher_hit(x, y);
             }
+            return;
+        }
+        let win = self.win(i).unwrap();
+        let (style, client) = (win.style, win.client_rect(r));
+        if style.titlebar && !style.borderless && shell::close_rect(r).contains(x, y) {
+            self.hide(i, true)
+        } else if style.resizable && edge_at(r, x, y) != 0 {
+            self.drag = Some(Drag::Resize(i, edge_at(r, x, y), r, x, y))
+        } else if style.movable && !client.contains(x, y) {
+            // Dragging starts from the frame: titlebar or border. A
+            // borderless window has no frame, so it cannot be dragged
+            // this way even when movable.
+            self.drag = Some(Drag::Move(i, x - r.0, y - r.1))
+        } else if client.contains(x, y) {
+            self.capture = Some(i);
         }
     }
-    fn mouse(&mut self, s: &Screen, b: u8) -> bool {
+    fn mouse(&mut self, s: &mut Screen, b: u8) -> bool {
         let down = b & 1 != 0;
         let initial = down && self.buttons & 1 == 0;
         self.buttons = b;
@@ -463,19 +590,26 @@ impl Manager {
             self.press(s)
         }
         let (x, y) = (s.x, s.y);
-        if let Some((i, ox, oy)) = self.drag {
+        if let Some(drag) = self.drag {
             if down {
-                let old = self.bounds(i);
-                let r = if i == LAUNCHER {
-                    &mut self.launcher
-                } else {
-                    &mut self.win_mut(i).unwrap().bounds
-                };
-                r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
-                r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
-                let new = self.bounds(i);
-                if new != old {
-                    self.invalidate(old.union(new));
+                match drag {
+                    Drag::Move(i, ox, oy) => {
+                        let old = self.bounds(i);
+                        let r = if i == LAUNCHER {
+                            &mut self.launcher
+                        } else {
+                            &mut self.win_mut(i).unwrap().bounds
+                        };
+                        r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
+                        r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
+                        let new = self.bounds(i);
+                        if new != old {
+                            self.invalidate(old.union(new));
+                        }
+                    }
+                    Drag::Resize(i, edges, start, sx, sy) => {
+                        self.resize(i, edges, start, x - sx, y - sy, s);
+                    }
                 }
             } else {
                 self.drag = None
@@ -483,6 +617,31 @@ impl Manager {
             return true;
         }
         let Some(i) = self.capture else {
+            if !down {
+                // Hover cursor: resize arrows on the edges of a
+                // resizable window, move cursor on a movable frame.
+                let mut cursor = Cursor::Normal;
+                if y < s.h as i32 - TASKBAR
+                    && let Some(&i) = self
+                        .order
+                        .iter()
+                        .rev()
+                        .find(|&&i| self.visible(i) && self.bounds(i).contains(x, y))
+                    && i != LAUNCHER
+                {
+                    let win = self.win(i).unwrap();
+                    let r = self.bounds(i);
+                    if win.style.resizable && edge_at(r, x, y) != 0 {
+                        cursor = cursor_for(edge_at(r, x, y));
+                    } else if win.style.movable && !win.client_rect(r).contains(x, y) {
+                        cursor = Cursor::Move;
+                    }
+                }
+                if s.cursor != cursor {
+                    s.cursor = cursor;
+                    return true;
+                }
+            }
             return initial;
         };
         if !down {
@@ -509,14 +668,68 @@ impl Manager {
             return true;
         }
         let r = self.bounds(i);
-        let app = self.win(i).unwrap().app;
-        let (w, h) = SIZES[app];
+        let win = self.win(i).unwrap();
+        let (client, (w, h)) = (win.client_rect(r), win.size);
         self.win_mut(i).unwrap().enqueue(pointer(
-            (x - r.0 - BORDER).clamp(0, w - 1),
-            (y - r.1 - TITLE).clamp(0, h - 1),
+            (x - client.0).clamp(0, w - 1),
+            (y - client.1).clamp(0, h - 1),
             b,
         ));
         initial
+    }
+    fn resize(&mut self, i: usize, edges: u8, start: Rect, dx: i32, dy: i32, s: &Screen) {
+        let win = self.win(i).unwrap();
+        let (left, top, bottom) = win.insets();
+        let mut r = start;
+        if edges & EDGE_R != 0 {
+            r.2 = start.2 + dx;
+        }
+        if edges & EDGE_B != 0 {
+            r.3 = start.3 + dy;
+        }
+        if edges & EDGE_L != 0 {
+            r.0 = start.0 + dx;
+            r.2 = start.2 - dx;
+        }
+        if edges & EDGE_T != 0 {
+            r.1 = start.1 + dy;
+            r.3 = start.3 - dy;
+        }
+        // Client size is bounded below, by the screen, and by the
+        // fixed surface capacity; the surface itself is not
+        // reallocated, only the used region changes.
+        let max_w = (s.w as i32).min(1024);
+        let max_h = (s.h as i32 - TASKBAR).min(768);
+        let mut w = (r.2 - 2 * left).clamp(MIN_W, max_w);
+        let mut h = (r.3 - top - bottom).clamp(MIN_H, max_h);
+        let capacity = (SURFACE_PAGES * 1024) as i32;
+        if w * h > capacity {
+            h = (capacity / w).max(MIN_H);
+            if w * h > capacity {
+                w = capacity / h;
+            }
+        }
+        if edges & EDGE_L != 0 {
+            r.0 = start.0 + start.2 - (w + 2 * left);
+        }
+        if edges & EDGE_T != 0 {
+            r.1 = start.1 + start.3 - (h + top + bottom);
+        }
+        r.2 = w + 2 * left;
+        r.3 = h + top + bottom;
+        let old = self.bounds(i);
+        if r == old {
+            return;
+        }
+        let win = self.win_mut(i).unwrap();
+        win.bounds = r;
+        if win.size != (w, h) {
+            win.size = (w, h);
+            win.snapshot = alloc::vec![0; (w * h) as usize];
+            win.opaque = false;
+            win.enqueue_paint();
+        }
+        self.invalidate(old.union(r));
     }
     pub fn event(&mut self, s: &mut Screen, event: Input) -> bool {
         let (code, down) = match event {
@@ -610,7 +823,26 @@ impl Manager {
             if covered {
                 continue;
             }
-            shell::frame(&mut c, r, i, self.focus == Some(i), self.label(i).text());
+            if i == LAUNCHER {
+                shell::frame(
+                    &mut c,
+                    r,
+                    i,
+                    self.focus == Some(i),
+                    self.label(i).text(),
+                    true,
+                );
+            } else if !self.win(i).unwrap().style.borderless {
+                let titlebar = self.win(i).unwrap().style.titlebar;
+                shell::frame(
+                    &mut c,
+                    r,
+                    i,
+                    self.focus == Some(i),
+                    self.label(i).text(),
+                    titlebar,
+                );
+            }
             if i == LAUNCHER {
                 shell::launcher(&mut c, r, self.pressed);
                 if let Some(error) = self.error {

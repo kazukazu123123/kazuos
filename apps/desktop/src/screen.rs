@@ -8,7 +8,7 @@ use kazuos_gui::{Canvas, GLYPH_H, Rect};
 
 const CW: usize = 12;
 const CH: usize = 16;
-const CURSOR_ROWS: [&[u8; CW]; CH] = [
+const CURSOR_ROWS: [&[u8]; CH] = [
     b"o           ",
     b"oo          ",
     b"owo         ",
@@ -27,6 +27,106 @@ const CURSOR_ROWS: [&[u8; CW]; CH] = [
     b"      ooo   ",
 ];
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Cursor {
+    Normal,
+    Move,
+    Horizontal,
+    Vertical,
+    DiagonalNwSe,
+    DiagonalNeSw,
+}
+const CURSOR_H: [&[u8]; 16] = [
+    b"                ",
+    b"                ",
+    b"                ",
+    b"  o          o  ",
+    b" oo          oo ",
+    b"ooo          ooo",
+    b"owwoooooooooowwo",
+    b"owwwwwwwwwwwwwwo",
+    b"owwoooooooooowwo",
+    b"ooo          ooo",
+    b" oo          oo ",
+    b"  o          o  ",
+    b"                ",
+    b"                ",
+    b"                ",
+    b"                ",
+];
+const CURSOR_V: [&[u8]; 16] = [
+    b"       oo       ",
+    b"      owwo      ",
+    b"     owwwwo     ",
+    b"    owwwwwwo    ",
+    b"   oooooooooo   ",
+    b"       owwo     ",
+    b"       owwo     ",
+    b"       owwo     ",
+    b"       owwo     ",
+    b"       owwo     ",
+    b"       owwo     ",
+    b"   oooooooooo   ",
+    b"    owwwwwwo    ",
+    b"     owwwwo     ",
+    b"      owwo      ",
+    b"       oo       ",
+];
+const CURSOR_NWSE: [&[u8]; 16] = [
+    b"oooooo          ",
+    b"owwwwo          ",
+    b"owwwo           ",
+    b"owwo  o         ",
+    b"owo    o        ",
+    b"oo      o       ",
+    b"o        o      ",
+    b"          o     ",
+    b"           o    ",
+    b"            o oo",
+    b"             owo",
+    b"            ooww",
+    b"           owww ",
+    b"          owwwwo",
+    b"          owwwww",
+    b"          oooooo",
+];
+const CURSOR_NESW: [&[u8]; 16] = [
+    b"          oooooo",
+    b"          owwwwo",
+    b"           owwwo",
+    b"         o  owwo",
+    b"        o    owo",
+    b"       o      oo",
+    b"      o        o",
+    b"     o          ",
+    b"    o           ",
+    b"oo o            ",
+    b"owoo            ",
+    b"wwoo            ",
+    b"wwwo            ",
+    b"owwwwo          ",
+    b"wwwwwo          ",
+    b"oooooo          ",
+];
+const CURSOR_MOVE: [&[u8]; 16] = [
+    b"       oo       ",
+    b"      owwo      ",
+    b"     owwwwo     ",
+    b"    owwwwwwo    ",
+    b"   oooooooooo   ",
+    b"       owwo     ",
+    b"  o    owwo  o  ",
+    b" oo oooooooo oo ",
+    b"owwowwwwwwwwwwwo",
+    b" oo oooooooo oo ",
+    b"  o    owwo  o  ",
+    b"       owwo     ",
+    b"   oooooooooo   ",
+    b"    owwwwwwo    ",
+    b"     owwwwo     ",
+    b"      owwo      ",
+];
+
 pub struct Screen {
     pub w: usize,
     pub h: usize,
@@ -36,6 +136,7 @@ pub struct Screen {
     pub pixels: &'static mut [u32],
     pub x: i32,
     pub y: i32,
+    pub cursor: Cursor,
     last: (i32, i32),
     // Region of `pixels` not yet written to the scanout. A drag only
     // dirties the old and new window bounds, so presenting stays
@@ -68,6 +169,7 @@ impl Screen {
             rgb: mode >> 32 == 1,
             x: w as i32 / 2,
             y: h as i32 / 2,
+            cursor: Cursor::Normal,
             last: (0, 0),
             dirty: None,
             taskbar_fresh: false,
@@ -196,7 +298,7 @@ impl Screen {
         if self.taskbar_fresh || self.tick() {
             self.clock();
         }
-        let cursor = Rect(self.last.0, self.last.1, CW as i32, CH as i32);
+        let cursor = Rect(self.last.0 - 8, self.last.1 - 8, 24, 24);
         match self.dirty.take() {
             Some(r) => {
                 self.write_region(r);
@@ -208,10 +310,21 @@ impl Screen {
             None => self.write_region(cursor),
         }
         self.last = (self.x, self.y);
-        for (j, row) in CURSOR_ROWS.iter().enumerate() {
+        // Resize and move cursors are centered on the pointer; the
+        // normal arrow keeps its tip at the pointer.
+        let (rows, ox, oy): (&[&[u8]], i32, i32) = match self.cursor {
+            Cursor::Normal => (&CURSOR_ROWS, 0, 0),
+            Cursor::Move => (&CURSOR_MOVE, -8, -8),
+            Cursor::Horizontal => (&CURSOR_H, -8, -8),
+            Cursor::Vertical => (&CURSOR_V, -8, -8),
+            Cursor::DiagonalNwSe => (&CURSOR_NWSE, -8, -8),
+            Cursor::DiagonalNeSw => (&CURSOR_NESW, -8, -8),
+        };
+        for (j, row) in rows.iter().enumerate() {
             for (i, cell) in row.iter().enumerate() {
-                let (x, y) = (self.x as usize + i, self.y as usize + j);
-                if x < self.w && y < self.h {
+                let (x, y) = (self.x + ox + i as i32, self.y + oy + j as i32);
+                if x >= 0 && y >= 0 && (x as usize) < self.w && (y as usize) < self.h {
+                    let (x, y) = (x as usize, y as usize);
                     match cell {
                         b'o' => self.put(x, y, 0),
                         b'w' => self.put(x, y, 0xffffff),

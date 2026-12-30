@@ -45,7 +45,7 @@ impl Manager {
         Canvas::new(pixels, width as i32, 14).text(0, 0, fg, s);
         let win = self.win(index).unwrap();
         for row in 0..14 {
-            let at = (y + row) * SIZES[win.app].0 as usize + x;
+            let at = (y + row) * win.size.0 as usize + x;
             assert_eq!(
                 &win.snapshot[at..at + width],
                 &pixels[row * width..(row + 1) * width]
@@ -200,7 +200,8 @@ impl Manager {
         let paint_id = self.id_of(PAINT_APP);
         assert!(self.pid_of(paint_id) > paint);
         assert_eq!(
-            self.win(paint_id).unwrap().snapshot[(95 * SIZES[PAINT_APP].0 + 105) as usize],
+            self.win(paint_id).unwrap().snapshot
+                [(95 * self.win(paint_id).unwrap().size.0 + 105) as usize],
             WHITE | OPAQUE
         );
         // Transparent and semi-transparent surface pixels composite
@@ -242,7 +243,37 @@ impl Manager {
             let center = pixels[32 * 64 + 32] & 0xffffff;
             assert!(center > 0x202020 && center < 0xdfdfdf);
             win.blur = false;
-            win.enqueue(PAINT);
+            win.enqueue_paint();
+            // Window styles: borderless has no insets, edge hit testing
+            // picks resize cursors, and resizing changes the client size
+            // within the surface capacity.
+            {
+                assert_eq!(edge_at(Rect(100, 100, 200, 100), 102, 150), EDGE_L);
+                assert_eq!(edge_at(Rect(100, 100, 200, 100), 298, 198), EDGE_R | EDGE_B);
+                assert!(cursor_for(EDGE_L) == Cursor::Horizontal);
+                assert!(cursor_for(EDGE_T) == Cursor::Vertical);
+                assert!(cursor_for(EDGE_L | EDGE_T) == Cursor::DiagonalNwSe);
+                assert!(cursor_for(EDGE_R | EDGE_T) == Cursor::DiagonalNeSw);
+                let win = self.win_mut(paint_id).unwrap();
+                win.style = Style {
+                    borderless: true,
+                    titlebar: false,
+                    movable: false,
+                    resizable: false,
+                };
+                assert_eq!(win.insets(), (0, 0, 0));
+                win.style = Style::default();
+                assert_eq!(win.insets(), (BORDER, TITLE, BORDER));
+                let start = self.bounds(paint_id);
+                let size = self.win(paint_id).unwrap().size;
+                self.resize(paint_id, EDGE_R | EDGE_B, start, -80, -40, s);
+                assert_eq!(self.win(paint_id).unwrap().size, (size.0 - 80, size.1 - 40));
+                let shrunk = self.bounds(paint_id);
+                self.resize(paint_id, EDGE_R | EDGE_B, shrunk, 80, 40, s);
+                assert_eq!(self.win(paint_id).unwrap().size, size);
+                self.win_mut(paint_id).unwrap().enqueue_paint();
+            }
+            self.start();
         }
         self.start();
         self.hide(taskmgr_id, true);

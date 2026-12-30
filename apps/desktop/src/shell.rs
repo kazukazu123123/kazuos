@@ -23,9 +23,12 @@ pub fn close_rect(Rect(x, y, w, _): Rect) -> Rect {
         CLOSE,
     )
 }
-pub fn frame(c: &mut Canvas, r: Rect, i: usize, active: bool, title: &str) {
+pub fn frame(c: &mut Canvas, r: Rect, i: usize, active: bool, title: &str, titlebar: bool) {
     let Rect(x, y, w, _) = r;
     c.rect(r, if active { 0x3a6ab8 } else { 0x444e5e });
+    if !titlebar {
+        return;
+    }
     c.rect(Rect(x, y, w, TITLE), if active { ACCENT } else { 0x4a5566 });
     c.text(
         x + BORDER + 4,
