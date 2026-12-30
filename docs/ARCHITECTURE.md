@@ -1,120 +1,120 @@
-# 現在のカーネル基盤
+# Current kernel foundation
 
-対象は x86-64 UEFI、Rust nightly / no_std の単一 BSP。旧 OS のバイナリ互換層はない。以下は現在の実装。ブート ABI と試作システムコール ABI は独立している。
+The target is x86-64 UEFI, a single BSP, Rust nightly / no_std. There is no binary compatibility layer for the old OS. The following describes the current implementation. The boot ABI and the prototype system call ABI are independent.
 
-## 起動順序
+## Boot sequence
 
 ```text
-UEFI → BOOTX64.EFI → 検証済み ELF、initramfs、GOP、RSDP、専用スタック
-  → ExitBootServices → 暫定 CR3 → SysV _start
-  → COM1 → BootInfo 検証 → GOP → CPU / GDT / TSS / IDT
-  → 物理ページ → 独自 CR3 → ヒープ → ACPI
-  → PIC マスク / I/O APIC / LAPIC → 校正 → STI → IRQ 確認
-  → スレッド・同期 → Ring 3 起動・IPC・回収 → PS/2 → Ring 3 コンポジタ（アプリは要求時に起動）
-  → 初回フレーム → イベント待機（アイドル時 HLT）
+UEFI → BOOTX64.EFI → verified ELF, initramfs, GOP, RSDP, dedicated stack
+  → ExitBootServices → provisional CR3 → SysV _start
+  → COM1 → BootInfo verification → GOP → CPU / GDT / TSS / IDT
+  → physical pages → own CR3 → heap → ACPI
+  → PIC mask / I/O APIC / LAPIC → calibration → STI → IRQ check
+  → threads and synchronization → Ring 3 startup, IPC, reclamation → PS/2 → Ring 3 compositor (apps start on demand)
+  → first frame → event wait (HLT when idle)
 ```
 
-CPU 固有の命令、例外入口、ページテーブルは `arch/x86_64`。ファームウェア由来の情報、COM1、APIC、ハードウェアタイマーは `hal`。割り込みの割り当て、単調時刻、メモリ管理方針、デバッグ表示はそれぞれ `interrupt`、`time`、`memory`、`debug` が担当する。
+CPU-specific instructions, exception entry, and page tables live in `arch/x86_64`. Firmware-derived information, COM1, the APICs, and hardware timers live in `hal`. Interrupt allocation, monotonic time, memory management policy, and debug display are handled by `interrupt`, `time`, `memory`, and `debug` respectively.
 
-## ブート契約
+## Boot contract
 
-1. ローダーは起動元のファイルシステムから KERNEL.ELF を読む。ELF64 little endian、x86-64、静的 ET_EXEC のみ。PT_LOAD は 4 KiB 境界の最大 8 個、全体 64 MiB 以内。ファイル範囲、アラインメント、ページ単位の重複、R / RX / RW、実行可能なファイル領域内のエントリを検証する。動的ロードと W+X は拒否。連続物理ページをゼロ化してからセグメントをコピーし、BSS をゼロのまま残す。
-2. `kazuos_boot_protocol::BootInfo` は repr(C) の固定幅整数構造体。magic は KAZUOS64、version は 3、size は構造体全体のバイト数。clock は UEFI の時刻を日付変更からの秒数で渡し、取得できなければ u64::MAX。Range は物理先頭とバイト長の半開区間。Segment の offset はカーネル物理先頭とリンク基点の双方からの差。領域情報は最終 UEFI 記述子の物理範囲・種別・属性を最大 2048 件インラインで保持する。空または上限超過のマップでは初期化を続行しない。
-3. BootInfo 自身、カーネル、256 KiB スタック、暫定ページテーブル、INITRD.CPIO は LoaderData として確保し、所有権をカーネルへ移す。これらと GOP の範囲は予約扱い。BootInfo はカーネル生存中読み取り専用で保持する。GOP と ACPI は借用した機器・ファームウェア領域であり、解放しない。RSDP は ACPI 2 を優先する。ファイル、プロトコル、プールへの依存を解消してから uefi クレートに最終マップ取得と ExitBootServices の再試行を任せる。以後 Boot Services を使用しない。
-4. ファームウェアの 4 階層ページングと下位 identity map、CPL0、long mode、NX 対応を前提とする。暫定 PML4 の下半分は移行用に引き継ぎ、上半分に ELF を配置。IF=0、DF=0、CR0.WP=1、EFER.NXE=1、CR4.PGE=0。UEFI の呼び出し規約から x86-64 System V に切り替える。RDI は有効・整列済みの BootInfo ポインタで、構造体全体の可読性はローダーの責任。RSP をスタック末尾の 16 バイト境界にして call し、入口では RSP mod 16 = 8。戻り禁止。その他のレジスタ値には依存しない。
+1. The loader reads KERNEL.ELF from the filesystem it booted from. Only ELF64 little endian, x86-64, static ET_EXEC is accepted. PT_LOAD segments number at most 8, are 4 KiB aligned, and total at most 64 MiB. File ranges, alignment, page-granularity overlap, R / RX / RW permissions, and an entry point inside an executable file region are verified. Dynamic loading and W+X are rejected. Contiguous physical pages are zeroed before segments are copied, and BSS is left zeroed.
+2. `kazuos_boot_protocol::BootInfo` is a repr(C) struct of fixed-width integers. The magic is KAZUOS64, the version is 3, and size is the byte count of the whole struct. clock passes the UEFI time as seconds since midnight, or u64::MAX if it cannot be obtained. A Range is the half-open interval of a physical start and a byte length. A Segment offset is the difference from both the kernel physical start and the link base. Region information holds up to 2048 final UEFI descriptors inline, with physical range, type, and attributes. Initialization does not continue with an empty map or one over the limit.
+3. BootInfo itself, the kernel, the 256 KiB stack, the provisional page tables, and INITRD.CPIO are allocated as LoaderData, and ownership passes to the kernel. These and the GOP range are treated as reserved. BootInfo is kept read-only for the lifetime of the kernel. GOP and ACPI are borrowed device and firmware regions and are not freed. RSDP prefers ACPI 2. After dependencies on files, protocols, and the pool are removed, the uefi crate handles fetching the final map and retrying ExitBootServices. Boot Services are not used after that.
+4. Four-level firmware paging with a lower identity map, CPL0, long mode, and NX support are assumed. The lower half of the provisional PML4 is inherited for the transition, and the ELF is placed in the upper half. IF=0, DF=0, CR0.WP=1, EFER.NXE=1, CR4.PGE=0. The calling convention switches from UEFI to x86-64 System V. RDI is a valid, aligned BootInfo pointer, and readability of the whole struct is the loader's responsibility. RSP is set to a 16-byte boundary at the end of the stack and a call is made, so RSP mod 16 = 8 at entry. Returning is prohibited. No other register values are relied on.
 
-## メモリ
+## Memory
 
-| 領域 | 目的と権限 |
+| Region | Purpose and permissions |
 | --- | --- |
-| 低位の疎な直接マップ | 物理アドレスと同値。通常 RAM とスタックは RW+NX、BootInfo、initramfs と ACPI は RO+NX。整列部分は 2 MiB ページも使用。ページ 0 は未配置 |
-| GOP、LAPIC、I/O APIC | 個別 identity map、RW+NX、PWT+PCD による UC。PAT があればエントリ 0=WB、3=UC を要求 |
-| `0xffff_a000_0000_0000` | 2 MiB 固定ヒープ、RW+NX。linked_list_allocator の LockedHeap と alloc を使用 |
-| `0x0000_4000_0000_0000` | ユーザー用 1 GiB 分岐の先頭 2 MiB に各 ELF とスタック。カーネル直接マップと同じ PML4 スロットを使う構成は拒否 |
-| `0x0000_4000_0020_0000` | 2 MiB 間隔の共有面スロット領域（最大 192 面）。許可されたページだけマップし、閉じた面のスロットは再利用する |
-| `0x0000_4000_2000_0000` | コンポジタだけが使用する GOP 別名、UC / RW / NX |
-| `0x0000_4000_2400_0000` と `0x0000_4000_2800_0000` | コンポジタ専用の壁紙・合成用 RAM と、面スロットごとのスナップショット（初回使用時に確保し再利用） |
-| `0xffff_b000_0000_0000` | 各スロットの下端に 4 KiB 未マップのガードを置いた 64 KiB カーネルスタック群 |
-| `0xffff_c000_0000_0000` | マップ検査用の一時 4 KiB。検査後に解除 |
-| `0xffff_ffff_8000_0000` | Higher Half のリンク基点。text RX、rodata RO+NX、data / BSS RW+NX。独自 CR3 ではカーネルの低位別名を持たない |
+| Low sparse direct map | Equal to the physical address. Normal RAM and the stack are RW+NX; BootInfo, the initramfs, and ACPI are RO+NX. Aligned parts also use 2 MiB pages. Page 0 is unmapped |
+| GOP, LAPIC, I/O APIC | Individual identity maps, RW+NX, UC via PWT+PCD. If PAT is present, entry 0=WB and 3=UC are requested |
+| `0xffff_a000_0000_0000` | Fixed 2 MiB heap, RW+NX. Uses linked_list_allocator's LockedHeap and alloc |
+| `0x0000_4000_0000_0000` | Each ELF and stack in the first 2 MiB of the 1 GiB user branch. Configurations using the same PML4 slot as the kernel direct map are rejected |
+| `0x0000_4000_0020_0000` | Shared surface slot region at 2 MiB intervals (at most 192 surfaces). Only permitted pages are mapped, and slots of closed surfaces are reused |
+| `0x0000_4000_2000_0000` | GOP alias used only by the compositor, UC / RW / NX |
+| `0x0000_4000_2400_0000` and `0x0000_4000_2800_0000` | Compositor-only wallpaper and compositing RAM, and a snapshot per surface slot (allocated on first use and reused) |
+| `0xffff_b000_0000_0000` | 64 KiB kernel stacks, each with a 4 KiB unmapped guard at the bottom of its slot |
+| `0xffff_c000_0000_0000` | Temporary 4 KiB for map inspection. Unmapped after inspection |
+| `0xffff_ffff_8000_0000` | Higher Half link base. Text RX, rodata RO+NX, data / BSS RW+NX. The kernel's own CR3 has no low alias of the kernel |
 
-物理ページは 1 MiB 以上の書き込み可能な WB ConventionalMemory からだけ使用する。Runtime、MMIO、ACPI、Loader、Boot Services、予約領域は再利用しない。管理表は最大対象物理ページまで 1 フレーム 1 バイトで、連続 RAM に確保して除外する。解放可能な割り当てと固定ページを区別し、範囲外・非整列・予約・二重解放を拒否する。統計の used はこのプールから割り当てた量で、ファームウェア予約量は含めない。
+Physical pages are taken only from writable WB ConventionalMemory of at least 1 MiB. Runtime, MMIO, ACPI, Loader, Boot Services, and reserved regions are not reused. The management table is one byte per frame up to the maximum target physical page; it is allocated in contiguous RAM and excluded. Freeable allocations are distinguished from fixed pages, and out-of-range, unaligned, reserved, and double frees are rejected. The used statistic is the amount allocated from this pool and does not include firmware reservations.
 
-独自の 4 階層テーブルを構築してスタック、BootInfo、GOP 等の変換を確認し、CR3 を更新する。切り替え後のページ変更ではローカル TLB を無効化。カーネルテーブルとヒープの裏付けは固定ページで、空になった中間テーブルの回収、ヒープ拡張、他 CPU の TLB 無効化は行わない。
+Its own four-level tables are built, translations for the stack, BootInfo, GOP, and so on are verified, and CR3 is updated. Page changes after the switch invalidate the local TLB. The kernel tables and heap backing are fixed pages; empty intermediate tables are not reclaimed, the heap does not grow, and other CPUs' TLBs are not invalidated.
 
-## 例外、割り込み、時刻
+## Exceptions, interrupts, and time
 
-- GDT、TSS、256 ベクタの IDT、ダブルフォルト用 32 KiB IST を常設する。アセンブリ入口がエラーコードの有無を正規化し、汎用レジスタと CPU フレームを保存する。致命的な例外はレジスタ、段階、エラーを出して停止。#PF では CR2 とアクセス種別も出す。Rust panic は発生箇所と診断関数内で取得した RIP / RSP / RFLAGS を出す。これは例外時の保存フレームとは異なる。
-- COM1 はポーリング回数を制限し、応答がなければ出力を打ち切る。検証後の 32 bit RGB/BGR GOP にも INFO / ERROR と起動情報を描く。stride はピクセル数。初期コンソールは GUI ではない。GOP 検証前や独自 IDT 設定前に起きる障害の診断には限界がある。
-- ACPI reclaim / NVS 内の RSDP、XSDT または RSDT と参照テーブルの長さ・チェックサムを検証。MADT から CPU 数、LAPIC アドレスと上書き、I/O APIC と GSI 基点、PC/AT 互換フラグを得る。MSR と LAPIC 基点の一致を確認。互換 PIC は両方マスクし、I/O APIC の外部入力も最初は全てマスクする。PS/2 初期化時に MADT の ISA 割り込み上書き（GSI、極性、トリガ方式）を反映して IRQ 1 と 12 を BSP に配送する。
-- 動的登録はベクタ 48 から 254 のうち 0x80 以外。255 は spurious 用で EOI 不要。LAPIC タイマーは FADT の I/O PM timer（ACPI 規定の 3,579,545 Hz）を約 20 ms 測って校正する。現在の周期は 100 Hz、カウント値は環境ごとに計算する。IRQ ごとに PM カウンタのラップを考慮した差分を ns に変換して単調時刻を進め、EOI を発行する。初回進捗を期限付きで確認後、通常起動は割り込み有効のまま HLT する。
+- The GDT, TSS, a 256-vector IDT, and a 32 KiB IST for double faults are permanently installed. The assembly entry normalizes the presence or absence of an error code and saves the general-purpose registers and CPU frame. A fatal exception prints the registers, stage, and error, then halts. #PF also prints CR2 and the access type. A Rust panic prints the location and the RIP / RSP / RFLAGS obtained inside the diagnostic function. This differs from the saved frame at exception time.
+- COM1 limits its polling count and cuts off output if there is no response. INFO / ERROR and boot information are also drawn on the verified 32-bit RGB/BGR GOP. Stride is in pixels. The initial console is not a GUI. Diagnostics are limited for faults that occur before GOP verification or before its own IDT is set up.
+- The RSDP in ACPI reclaim / NVS, the XSDT or RSDT, and the lengths and checksums of referenced tables are verified. The MADT provides the CPU count, LAPIC address and override, I/O APICs and GSI bases, and the PC/AT compatibility flag. The MSR and LAPIC base are checked for agreement. Both compatible PICs are masked, and all I/O APIC external inputs are initially masked. At PS/2 initialization, the MADT ISA interrupt overrides (GSI, polarity, trigger mode) are applied and IRQ 1 and 12 are delivered to the BSP.
+- Dynamic registration uses vectors 48 to 254 except 0x80. Vector 255 is for spurious interrupts and needs no EOI. The LAPIC timer is calibrated by measuring the FADT I/O PM timer (the ACPI-specified 3,579,545 Hz) for about 20 ms. The current period is 100 Hz, and the count is computed per environment. On each IRQ, the PM counter difference, accounting for wrap, is converted to ns to advance monotonic time, and an EOI is issued. After initial progress is confirmed with a deadline, normal boot HLTs with interrupts enabled.
 
-## スレッドと同期
+## Threads and synchronization
 
-`scheduler.rs` は BSP 専用のラウンドロビン。ブート・アイドルの 2 枠だけを予約し、init・desktop・各クライアントのスレッドは必要時に追加する（上限は物理メモリとカーネルスタック領域）。割り込み復帰で実行可能な次のタスクを選ぶ。タイマーでのプリエンプションとカーネルの `int 0x20` による自発的な切り替えは同じ経路を使う。通常の IRQ は EOI 後に切り替える。実行可能な通常タスクがなければアイドルスレッドが HLT する。
+`scheduler.rs` is a BSP-only round robin. Only the two boot and idle slots are reserved; init, desktop, and client threads are added as needed (bounded by physical memory and the kernel stack region). On interrupt return, the next runnable task is chosen. Timer preemption and voluntary switching via the kernel's `int 0x20` use the same path. A normal IRQ switches after EOI. If there is no runnable normal task, the idle thread HLTs.
 
-CPU フレーム・汎用レジスタ・FXSAVE64 領域を各カーネルスタックに保持し、選択したフレームを FXRSTOR64 と IRETQ で復帰する。x87 / SSE を対象とし、AVX、TLS は未対応。sleep は単調時刻の期限で復帰。終了したスレッドは join が終了値を受け取るまで再利用せず、回収後は固定スタックを再利用する。
+The CPU frame, general-purpose registers, and FXSAVE64 area are kept on each kernel stack, and the selected frame is resumed with FXRSTOR64 and IRETQ. x87 / SSE are supported; AVX and TLS are not. Sleep returns at a monotonic-time deadline. A finished thread is not reused until join receives its exit value; after reclamation, the fixed stack is reused.
 
-`bsp::Cell` は IRQ を短時間禁止して内部状態を保護する。スケジュールをまたいで借用しない。Mutex は単一許可のセマフォと RAII ガードで構成する。待機は許可数をチェックしてから park するまで割り込み禁止とし、signal は許可数を増やして 1 件を起こす。IRQ 中は待機不可。公平性や優先度継承は保証しない。
+`bsp::Cell` disables IRQs briefly to protect internal state. It is not borrowed across a schedule. A Mutex consists of a single-permit semaphore and an RAII guard. Waiting keeps interrupts disabled from checking the permit count until park; signal increments the permit count and wakes one waiter. Waiting inside an IRQ is not allowed. Fairness and priority inheritance are not guaranteed.
 
-## ユーザー空間と IPC
+## User space and IPC
 
-ローダーは最大 16 MiB の INITRD.CPIO を予約し、BootInfo に先頭と実ファイル長を渡す。カーネルは `kazuos_image_format` で非圧縮 CPIO newc の長さ・終端・重複と実行権限を検証し、`bin/init`、`bin/desktop`、`bin/notes`、`bin/calculator`、`bin/paint`、`bin/taskmgr` を取り出す。ELF 検証はローダーと共有する。ファイル末尾から BSS までゼロ化し、セグメント別の W^X、64 KiB の RW+NX ユーザースタックと下側ガードを設ける。
+The loader reserves INITRD.CPIO of at most 16 MiB and passes its start and actual file length in BootInfo. The kernel uses `kazuos_image_format` to verify the uncompressed CPIO newc length, terminator, duplicates, and execute permission, and extracts `bin/init`, `bin/desktop`, `bin/notes`, `bin/calculator`, `bin/paint`, and `bin/taskmgr`. ELF verification is shared with the loader. The range from end of file to BSS is zeroed, per-segment W^X is applied, and a 64 KiB RW+NX user stack with a lower guard is provided.
 
-1 プロセス 1 スレッド。独立した CR3、4 レベルの専用テーブルとページを所有し、カーネル側のマッピングは supervisor 専用で共有する。切り替え時に CR3 と TSS.RSP0 を設定する。Ring 3 の入口は CS=0x33、SS=0x2b、RSP mod 16 = 8、RDI=PID。通常のユーザー例外は当該スレッドを異常終了させ、join 後にユーザー所有ページを解放する。起動時に必須の init ペアの結果が不正なら起動検査は失敗する。
+One process has one thread. It owns its own CR3, dedicated four-level tables, and pages; kernel mappings are shared supervisor-only. Switching sets CR3 and TSS.RSP0. The Ring 3 entry has CS=0x33, SS=0x2b, RSP mod 16 = 8, RDI=PID. A normal user exception abnormally terminates that thread, and user-owned pages are freed after join. If the result of the required init pair at boot is invalid, the boot check fails.
 
-試作 ABI の正本は `crates/abi`。DPL 3 の `int 0x80` で RAX=番号、RDI/RSI=引数、RAX=結果。OPEN のパスだけはユーザーの私有領域から 1〜64 バイトをコピーする。ページ境界ごとに現 CR3 の全階層の present / user を確認し、直接マップ経由で取得する。ユーザーポインタは保持しない。
+The canonical prototype ABI is `crates/abi`. Via DPL 3 `int 0x80`, RAX is the number, RDI/RSI are arguments, and RAX is the result. Only the OPEN path is copied, 1 to 64 bytes, from the user's private region. At each page boundary, present / user is checked at every level of the current CR3, and the data is fetched through the direct map. User pointers are not retained.
 
-| 番号 | 内容 |
+| Number | Description |
 | --- | --- |
-| 0 EXIT | RDI を終了値にして復帰しない |
-| 1 YIELD | 次の実行可能スレッドに譲る |
-| 2 PID / 3 TIME_NS | 自 PID / 単調時刻を返す |
-| 4 SEND | RDI の宛先に RSI の 64 bit 値を送る。送信元 PID はカーネルが付ける |
-| 5 RECEIVE | 先頭を取り出し RDX=送信元、RCX=値 |
-| 6 BUFFER | 付与済みスロット番号から RDX=バイト数、RCX=書き込み可否を取得。未付与は DENIED |
-| 7 OPEN | RDI=パス先頭、RSI=長さ。成功時 RAX=fd（3〜6）、不正な範囲は INVALID、未知のパスは NO_FILE |
-| 8 READ / 9 CLOSE | RDI=fd。イベント 1 件の読み出し / ハンドルを閉じる。閉じた fd は BAD_FD |
-| 10 WAIT | RDI=上限 ns。未読 IPC、入力（コンポジタ限定）、期限で復帰 |
-| 11 NEXT_INPUT | キュー先頭に対応する fd。空なら AGAIN |
-| 12 DISPLAY / 13 PRESENT | GOP の寸法・stride・形式を取得 / 初回フレーム完成の通知。画面の転送自体は Ring 3 |
-| 14 CLOCK | ブート時のファームウェア時計。タスクバーの稼働時間には TIME_NS を使う |
-| 15 LAUNCH | desktop 専用。RDI=描画枠、RSI=アプリ番号。新しい PID、範囲外や予約枠の誤用は INVALID、Task Manager 重複は ALREADY_RUNNING、起動不可は AGAIN |
-| 16 END_APP | desktop 専用。RDI=描画枠、RSI=対象 PID。両方一致したプロセスを回収して 0、不一致は NO_PROCESS |
-| 17 PROCESS_INFO | desktop / taskmgr 専用。RDI=列挙インデックス（生存プロセスを起動順に数え、末尾の次は NO_PROCESS）。RAX=PID、RDX=下位 32 bit がメモリのバイト数、上位 32 bit がイメージ番号（0〜3 はアプリ、4 は desktop、5 は init、6 は idle）、RCX=CPU ticks |
-| 18 START_SESSION | PID 1 専用。デスクトップの開始を要求し、セッションが終わるまで待機する |
+| 0 EXIT | Uses RDI as the exit value and does not return |
+| 1 YIELD | Yields to the next runnable thread |
+| 2 PID / 3 TIME_NS | Returns its own PID / monotonic time |
+| 4 SEND | Sends the 64-bit value in RSI to the destination in RDI. The kernel attaches the source PID |
+| 5 RECEIVE | Takes the head entry; RDX=source, RCX=value |
+| 6 BUFFER | From a granted slot number, RDX=byte count, RCX=writability. Ungranted returns DENIED |
+| 7 OPEN | RDI=path start, RSI=length. On success RAX=fd (3 to 6); an invalid range returns INVALID, an unknown path NO_FILE |
+| 8 READ / 9 CLOSE | RDI=fd. Reads one event / closes the handle. A closed fd returns BAD_FD |
+| 10 WAIT | RDI=upper limit in ns. Returns on unread IPC, input (compositor only), or the deadline |
+| 11 NEXT_INPUT | The fd corresponding to the queue head. AGAIN if empty |
+| 12 DISPLAY / 13 PRESENT | Gets GOP dimensions, stride, and format / notifies that the first frame is complete. Screen transfer itself is Ring 3 |
+| 14 CLOCK | The firmware clock at boot. The taskbar uptime uses TIME_NS |
+| 15 LAUNCH | Desktop only. RDI=window slot, RSI=app number. Returns the new PID; out of range or misuse of a reserved slot returns INVALID, a duplicate Task Manager ALREADY_RUNNING, and inability to start AGAIN |
+| 16 END_APP | Desktop only. RDI=window slot, RSI=target PID. Reclaims the process matching both and returns 0; a mismatch returns NO_PROCESS |
+| 17 PROCESS_INFO | Desktop / taskmgr only. RDI=enumeration index (live processes counted in start order; past the end returns NO_PROCESS). RAX=PID, RDX low 32 bits are memory bytes and high 32 bits are the image number (0 to 3 are apps, 4 is desktop, 5 is init, 6 is idle), RCX=CPU ticks |
+| 18 START_SESSION | PID 1 only. Requests that the desktop start and waits until the session ends |
 
-送受信は各 16 件の FIFO を使い、成功は 0、空・満杯は AGAIN、無効な宛先は NO_PROCESS、未定義番号は UNKNOWN。起動時は同じ Rust ELF の 2 インスタンス（固定 PID 1 と 2）で独立した BSS と IPC 往復 42 → 43 を確認する。起動時の授受には 1 ページの共有領域も使い、未許可スロットと生入力へのアクセス拒否を確認する。検証後は PID 2 と共有ページを回収し、PID 1 は START_SESSION でセッション終了を待つ。PID 0 は実際のアイドルスレッドで IPC 宛先にはできない。
+Sending and receiving each use a 16-entry FIFO; success is 0, empty or full is AGAIN, an invalid destination is NO_PROCESS, and an undefined number is UNKNOWN. At boot, two instances of the same Rust ELF (fixed PID 1 and 2) verify independent BSS and an IPC round trip 42 → 43. The boot exchange also uses a one-page shared region and verifies that access to an unpermitted slot and to raw input is denied. After verification, PID 2 and the shared page are reclaimed, and PID 1 waits for the session to end with START_SESSION. PID 0 is the actual idle thread and cannot be an IPC destination.
 
-## 入力
+## Input
 
-FADT の 8042 情報に従い、PS/2 の翻訳済みスキャンコード（set 1、E0 は bit 8）と 3 バイトマウスパケットをデコードする。割り込み内では最大 32 バイト処理し、128 件のカーネルキューに積む。満杯なら新規イベントを捨てて集計する。入力内容はシリアルに記録しない。初期化に失敗した構成では警告を出して入力なしで続行する。Pause、マウスホイール、USB HID は未対応。
+Following the FADT 8042 information, PS/2 translated scancodes (set 1, E0 as bit 8) and 3-byte mouse packets are decoded. Inside the interrupt, at most 32 bytes are processed and queued in a 128-entry kernel queue. If it is full, new events are dropped and counted. Input contents are not logged to serial. On a configuration where initialization fails, a warning is printed and boot continues without input. Pause, mouse wheel, and USB HID are not supported.
 
-デバイス用の最小名前空間であり、汎用 VFS ではない。`/dev/input/mouse` は RDX の下位 16 bit に dx、次の 16 bit に dy（符号付き、下が正）、RCX にボタン。 `/dev/input/keyboard` は RDX にコード、RCX に押下フラグ。各 READ は該当種類だけを消費し、空なら AGAIN。キューは 1 系統で、NEXT_INPUT により到着順に読む。OPEN / READ / CLOSE / NEXT_INPUT / DISPLAY / PRESENT はカーネルが固定で起動する PID 10 のみ。PID の動的再利用はない。
+This is a minimal device namespace, not a generic VFS. `/dev/input/mouse` returns dx in the low 16 bits of RDX, dy in the next 16 bits (signed, down is positive), and buttons in RCX. `/dev/input/keyboard` returns the code in RDX and the pressed flag in RCX. Each READ consumes only the corresponding kind and returns AGAIN if empty. There is a single queue, read in arrival order via NEXT_INPUT. OPEN / READ / CLOSE / NEXT_INPUT / DISPLAY / PRESENT are only for PID 10, which the kernel starts at a fixed PID. PIDs are not dynamically reused.
 
-## デスクトップと共有メモリ
+## Desktop and shared memory
 
 ```text
-PS/2 IRQ → カーネル入力キュー → /dev/input/mouse・keyboard
+PS/2 IRQ → kernel input queue → /dev/input/mouse, keyboard
                               ↓
              bin/desktop (PID 10) → GOP
-           イベント ↓   ↑ COMMIT + 共有ピクセル
+           events ↓   ↑ COMMIT + shared pixels
          bin/notes | bin/calculator | bin/paint | bin/taskmgr
-                   (要求ごとに PID 11 以降を採番)
+                   (PIDs assigned from 11 per request)
 ```
 
-- コンポジタと各クライアントは別 CR3 の Ring 3 プロセス。共有スロットは起動前に付与し、各 152 ページをゼロ化する。同じ物理フレームに対してアプリは RW+NX、コンポジタは RO+NX、他アプリは未マップ。BSP 上で所有者を参照カウントし、最後のアドレス空間を join 後に解放するまで保持する。
-- クライアントはコマンドを受けて描画し COMMIT を返信する。コンポジタは固定寸法の画像を私有 RAM にコピーしてから次の要求を出す。ウィンドウごとに処理中の要求は 1 件、待機列は 64 件。マウス移動はまとめ、満杯時は新着を落とす。
-- 外観とランチャー操作は `kazuos-legacy`（3741e67）の `userspace/programs/gui.rs` と `userspace/runtime/gui_ui.rs` が移植元。旧 KXE・旧 GUI プロトコルは使わず、ランチャーから個別の ELF をロードする。ランチャー自体はコンポジタ内の移動可能なウィンドウ。ボタンを押した位置と離した位置が同じボタンの中にあるときだけ表示する。
-- タスクバーは開いた順にボタンを並べ、重なり順とフォーカスを独立して管理する。40 px の帯に半径 8 px の水平・垂直ボックスブラーを 3 回かける。稼働時間の毎秒更新には文字の背後だけを保存して使い回す。
-- `crates/gui` はソフトウェア描画・字形・ボタン・イベント形式を提供する。`apps/desktop` は格子柄の壁紙、ウィンドウ、タスクバー、カーソルを合成する。通常のシーン変更では全画面を描き直し、カーソル移動だけなら旧位置を復元して新位置に描く。ドライバと異なりキーボードの US 配列解釈はアプリ側で行う。
-- アプリ一覧の正本は `crates/abi/src/apps.rs`。番号は Notes / Calculator / Paint / Task Manager の順に 0〜3 で、PID とは別。1 ウィンドウごとに独立した PID、CR3、共有面、IPC キューを持つ。ウィンドウ数に固定の上限はなく、開くたびに共有面スロットを確保し、閉じると再利用する。同時に開ける数はアドレス配置（最大 192 面）と物理メモリ（1 面あたり共有面とスナップショットで約 1.2 MiB）で決まる。Task Manager はアプリ単位で単一起動とし、起動時にカーネルの Mutex を try_lock し、プロセス回収までガードを保持する。再度選択すると既存の窓を前面へ移動する。任意パスの実行はできない。
-- ブートタスクが物理ページ管理とプロセス所有権を保持する。desktop は起動・終了の要求を渡して応答まで待機するため、共有ページの追加・解除時は desktop の CR3 が非アクティブ。再開時の CR3 再ロードで古い変換を破棄する。BSP 限定。
-- 最小化は実行を継続する。閉じる場合は STOP を送り、応答しない場合も END_APP で対象を停止する。読取側の共有マッピングと専用ページテーブルを外し、join してクライアントの専用・共有フレームを解放する。コンポジタ専用の画像キャッシュは常駐。再起動後は古い PID のメッセージを捨てる。異常終了は desktop が約 1 秒ごとに検出し回収する。
-- Task Manager はカーネルが割り当てたイメージ番号で許可される。メモリ欄は起動時の私有ページ（ページテーブル込み）とアプリの共有描画面を KiB で表示し、GOP は含めない。idle は専用カーネルスタックのサイズを表示する。End task は対象 PID を IPC で desktop に送り、送信元と対象を確認してから終了する。idle、init、desktop、taskmgr は対象外。
-- CPU ticks は 100 Hz の割り込み回数ではなく、ACPI PM タイマーの経過カウント（3,579,545 Hz）。スケジューラが割り込み復帰や WAIT・YIELD のたび、または現在タスクの統計照会時に差分を加算する。割り込みやシステムコールの処理時間を含む概算で、idle は HLT 中の時間も含む。24 / 32 bit の周回は定期割り込みの間隔がカウンタの一周未満であることを前提に補正する。
-- 最小 640x480、4 KiB 整列の 32 bit GOP を要求する。可視領域をページに丸めて GOP の範囲内、64 MiB 以下であることを確認する。表示は旧版と同じ `up H:MM:SS`。
+- The compositor and each client are Ring 3 processes with separate CR3s. Shared slots are granted before startup, and 152 pages each are zeroed. For the same physical frames, the app has RW+NX, the compositor RO+NX, and other apps no mapping. The owner is reference-counted on the BSP and retained until the last address space is freed after join.
+- A client receives a command, draws, and replies COMMIT. The compositor copies the fixed-size image into private RAM before issuing the next request. There is one in-flight request per window and a 64-entry wait queue. Mouse moves are coalesced, and new arrivals are dropped when full.
+- The appearance and launcher behavior are ported from `userspace/programs/gui.rs` and `userspace/runtime/gui_ui.rs` in `kazuos-legacy` (3741e67). The old KXE and old GUI protocol are not used; individual ELFs are loaded from the launcher. The launcher itself is a movable window inside the compositor. Display occurs only when the press and release positions are inside the same button.
+- The taskbar arranges buttons in the order windows were opened and manages stacking order and focus independently. Three passes of radius 8 px horizontal and vertical box blur are applied to the 40 px band. For the per-second uptime update, only the area behind the text is saved and reused.
+- `crates/gui` provides software drawing, glyphs, buttons, and event formats. `apps/desktop` composites the grid-pattern wallpaper, windows, taskbar, and cursor. A normal scene change redraws the whole screen; a cursor move alone restores the old position and draws at the new one. Unlike the driver, US keyboard layout interpretation is done on the app side.
+- The canonical app list is `crates/abi/src/apps.rs`. Numbers are 0 to 3 in Notes / Calculator / Paint / Task Manager order, separate from PIDs. Each window has an independent PID, CR3, shared surface, and IPC queue. There is no fixed limit on the number of windows; a shared surface slot is allocated when one opens and reused when it closes. How many can be open at once is determined by the address layout (at most 192 surfaces) and physical memory (about 1.2 MiB per surface for the shared surface and snapshot). Task Manager is single-instance per app; at startup it try_locks a kernel Mutex and holds the guard until the process is reclaimed. Selecting it again brings the existing window to the front. Arbitrary paths cannot be executed.
+- The boot task holds physical page management and process ownership. Desktop passes start and end requests and waits for the response, so desktop's CR3 is inactive while shared pages are added or removed. Reloading CR3 on resume discards stale translations. BSP only.
+- Minimizing keeps execution going. On close, STOP is sent, and even if there is no response the target is stopped with END_APP. The read-side shared mapping and dedicated page tables are removed, the client is joined, and its dedicated and shared frames are freed. The compositor-only image cache stays resident. After a restart, messages from the old PID are discarded. Desktop detects abnormal termination about once a second and reclaims it.
+- Task Manager is permitted by the kernel-assigned image number. The memory column shows the private pages at startup (including page tables) and the app's shared drawing surface in KiB, excluding GOP. Idle shows the size of its dedicated kernel stack. End task sends the target PID to desktop over IPC, which verifies the sender and target before terminating it. Idle, init, desktop, and taskmgr are excluded.
+- CPU ticks are not a count of 100 Hz interrupts but elapsed ACPI PM timer counts (3,579,545 Hz). The scheduler adds the difference on interrupt return, on WAIT and YIELD, or when the current task's statistics are queried. It is an approximation including interrupt and system call processing time, and idle includes HLT time. 24 / 32-bit wrap is corrected on the assumption that the periodic interrupt interval is shorter than one counter wrap.
+- A minimum 640x480, 4 KiB aligned, 32-bit GOP is required. The visible region is rounded to pages and checked to be within the GOP range and at most 64 MiB. The display is the same `up H:MM:SS` as the old version.
 
-## 現在の制限
+## Current limitations
 
-実機は未検証。Secure Boot 署名、5 階層 paging、x2APIC 動作モード、GOP BltOnly / BitMask、PM タイマー非搭載機には未対応。ACPI テーブルは 1 件 1 MiB 以内で単一の対応メモリ記述子内に必要。単調時刻は壁時計ではなく IRQ 粒度で更新し、長時間の割り込み停止で PM タイマーが複数回ラップした場合は経過時間を復元できない。テストで確認した例外経路は全例外の網羅検証ではない。
+Real hardware is unverified. Secure Boot signing, five-level paging, x2APIC mode, GOP BltOnly / BitMask, and machines without a PM timer are not supported. Each ACPI table must be at most 1 MiB and lie within a single corresponding memory descriptor. Monotonic time is not a wall clock and is updated at IRQ granularity; if the PM timer wraps multiple times during a long interrupt stop, the elapsed time cannot be recovered. The exception paths confirmed in tests are not exhaustive verification of all exceptions.

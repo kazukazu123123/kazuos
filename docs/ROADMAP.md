@@ -1,21 +1,21 @@
-# 今後の計画
+# Future plans
 
-ここから先は **未実装**。現在の到達点は [カーネル基盤](ARCHITECTURE.md) を参照。現行の最小 ABI と IPC を出発点に、詳細な権限モデルやドライバ境界は拡張時に決める。
+Everything from here on is **not implemented**. For the current state, see the [kernel foundation](ARCHITECTURE.md). Starting from the current minimal ABI and IPC, the detailed permission model and driver boundaries will be decided when they are extended.
 
-## 1. カーネル拡張
+## 1. Kernel extensions
 
-プロセス内の複数スレッド、PID 枯渇時の世代管理、シグナルや終了監視、共有領域の動的な作成・権限委譲・解除、権限付き IPC を検討する。BSP 専用の排他制御を置き換え、CPU ごとの状態と CPU 間 TLB 無効化を整備して SMP に進む。タイマーの tickless 化も検討する。
+Consider multiple threads within a process, generation management when PIDs are exhausted, signals and exit monitoring, dynamic creation, permission delegation and removal of shared regions, and IPC with permissions. Replace the BSP-only locking, set up per-CPU state and inter-CPU TLB invalidation, and move to SMP. Also consider making the timer tickless.
 
-## 2. ストレージとデバイス
+## 2. Storage and devices
 
-PCI / PCIe 列挙、デバイス・ドライバ管理、汎用 IRQ 配送を整備する。汎用 VFS とデバイスツリー、ストレージドライバ、USB、HID、複数入力機器の列挙とホットプラグ、ネットワーク、オーディオを段階的に追加する。各ドライバの実行空間は用途、性能、障害分離と安全性を比較して決める。
+Set up PCI / PCIe enumeration, device and driver management, and generic IRQ delivery. Add, in stages, a generic VFS and device tree, storage drivers, USB, HID, enumeration and hotplug of multiple input devices, networking, and audio. Each driver's execution space will be decided by comparing its purpose, performance, fault isolation, and safety.
 
-## 3. ユーザー空間
+## 3. User space
 
-initramfs 外の ELF ロード、ユーザー空間ランタイムの拡張、システムサービス、アプリケーション管理を用意する。CLI とターミナルは独立アプリとし、ヘッドレス運用・デバッグにも利用できるようにする。
+Provide ELF loading from outside the initramfs, an expanded user-space runtime, system services, and application management. Make the CLI and terminal independent apps, usable for headless operation and debugging as well.
 
-## 4. デスクトップ
+## 4. Desktop
 
-登録済み 4 アプリから、動的なアプリ登録と 1 プロセスでの複数ウィンドウへ拡張する。可変サイズのウィンドウ、描画の差分更新、クライアント障害からの回復、日本語フォントと IME、永続保存、ファイルマネージャ、設定アプリ、GPU アクセラレーションを検討する。
+Expand from the 4 registered apps to dynamic app registration and multiple windows in one process. Consider resizable windows, incremental redraw updates, recovery from client failure, a Japanese font and IME, persistent storage, a file manager, a settings app, and GPU acceleration.
 
-GUI 標準起動を維持し、CLI を前提としない。GUI プロセスを必要としないヘッドレス起動モードも別途検討する。初期化用のカーネルコンソールとデスクトップは独立させる。
+Keep the GUI as the standard startup and do not assume a CLI. Also consider separately a headless boot mode that does not require a GUI process. Keep the initialization kernel console and the desktop independent.
