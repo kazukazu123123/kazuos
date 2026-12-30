@@ -147,6 +147,9 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         .display(frames, &info.framebuffer)
         .expect("desktop memory");
     crate::devices::setup(info.framebuffer, info.clock);
+    // The desktop owns the framebuffer from here; kernel logs stay on
+    // serial until the session ends. The panic screen still draws.
+    crate::debug::set_session(true);
     let desktop = interrupts::without_interrupts(|| {
         let p = Process::start(space, image.entry, DESKTOP);
         scheduler::describe(&p.thread, None, DESKTOP_IMAGE, p.space.owned_bytes());
@@ -190,6 +193,7 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         child.stop(&mut session.desktop.space, session.frames, id)
     }
     let code = session.desktop.wait(session.frames);
+    crate::debug::set_session(false);
     assert_eq!(code, 0, "desktop failed");
     // Kernel stacks and their page tables stay mapped for every thread
     // spawned in the session, including the desktop itself. Everything

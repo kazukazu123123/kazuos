@@ -2,7 +2,7 @@ use crate::hal::serial;
 use core::{
     fmt::{self, Write},
     ptr,
-    sync::atomic::{AtomicPtr, AtomicUsize, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering::Relaxed},
 };
 use font8x8::{BASIC_FONTS, UnicodeFonts};
 use kazuos_boot_protocol::{Framebuffer, RGB};
@@ -10,11 +10,18 @@ use kazuos_boot_protocol::{Framebuffer, RGB};
 static DISPLAY: AtomicPtr<Framebuffer> = AtomicPtr::new(ptr::null_mut());
 static CURSOR: AtomicUsize = AtomicUsize::new(0);
 static PHASE: AtomicUsize = AtomicUsize::new(0);
+// While the desktop session owns the framebuffer, kernel logs go to
+// serial only. Drawing them on the GOP would flash log text over the
+// session whenever a log line is emitted, for example on window launch.
+static SESSION: AtomicBool = AtomicBool::new(false);
 const STAGES: [&str; 11] = [
     "boot", "cpu", "frames", "paging", "heap", "platform", "threads", "sync", "process", "input",
     "idle",
 ];
 
+pub fn set_session(active: bool) {
+    SESSION.store(active, Relaxed);
+}
 pub fn phase(n: usize) {
     PHASE.store(n, Relaxed)
 }
@@ -46,6 +53,9 @@ fn put(c: char) {
         serial::put(b'\r')
     }
     serial::put(if c.is_ascii() { c as u8 } else { b'?' });
+    if SESSION.load(Relaxed) {
+        return;
+    }
     // Only static, immutable, validated descriptors are published here.
     let Some(f) = (unsafe { DISPLAY.load(Relaxed).as_ref() }) else {
         return;
