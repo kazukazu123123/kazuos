@@ -29,7 +29,6 @@ const CURSOR_ROWS: [&[u8]; CH] = [
 #[derive(Clone, Copy, PartialEq)]
 pub enum Cursor {
     Normal,
-    Move,
     Horizontal,
     Vertical,
     DiagonalNwSe,
@@ -107,25 +106,6 @@ const CURSOR_NESW: [&[u8]; 16] = [
     b"wwwwwo          ",
     b"oooooo          ",
 ];
-const CURSOR_MOVE: [&[u8]; 16] = [
-    b"       oo       ",
-    b"      owwo      ",
-    b"     owwwwo     ",
-    b"    owwwwwwo    ",
-    b"   oooooooooo   ",
-    b"       owwo     ",
-    b"  o    owwo  o  ",
-    b" oo oooooooo oo ",
-    b"owwowwwwwwwwwwwo",
-    b" oo oooooooo oo ",
-    b"  o    owwo  o  ",
-    b"       owwo     ",
-    b"   oooooooooo   ",
-    b"    owwwwwwo    ",
-    b"     owwwwo     ",
-    b"      owwo      ",
-];
-
 pub struct Screen {
     pub w: usize,
     pub h: usize,
@@ -309,11 +289,10 @@ impl Screen {
             None => self.write_region(cursor),
         }
         self.last = (self.x, self.y);
-        // Resize and move cursors are centered on the pointer; the
+        // Resize cursors are centered on the pointer; the
         // normal arrow keeps its tip at the pointer.
         let (rows, ox, oy): (&[&[u8]], i32, i32) = match self.cursor {
             Cursor::Normal => (&CURSOR_ROWS, 0, 0),
-            Cursor::Move => (&CURSOR_MOVE, -8, -8),
             Cursor::Horizontal => (&CURSOR_H, -8, -8),
             Cursor::Vertical => (&CURSOR_V, -8, -8),
             Cursor::DiagonalNwSe => (&CURSOR_NWSE, -8, -8),

@@ -619,7 +619,8 @@ impl Manager {
         let Some(i) = self.capture else {
             if !down {
                 // Hover cursor: resize arrows on the edges of a
-                // resizable window, move cursor on a movable frame.
+                // resizable window. A movable frame keeps the
+                // normal arrow.
                 let mut cursor = Cursor::Normal;
                 if y < s.h as i32 - TASKBAR
                     && let Some(&i) = self
@@ -633,8 +634,6 @@ impl Manager {
                     let r = self.bounds(i);
                     if win.style.resizable && edge_at(r, x, y) != 0 {
                         cursor = cursor_for(edge_at(r, x, y));
-                    } else if win.style.movable && !win.client_rect(r).contains(x, y) {
-                        cursor = Cursor::Move;
                     }
                 }
                 if s.cursor != cursor {
