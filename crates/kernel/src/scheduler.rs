@@ -210,7 +210,7 @@ pub fn describe(thread: &Thread, slot: Option<usize>, image: usize, bytes: u64) 
     })
 }
 impl Scheduler {
-    // Charge every slice, including sub-10ms work ending in WAIT or YIELD.
+    // Charge every slice, including sub-10ms work ending in WAIT_EVENT or YIELD.
     // The periodic LAPIC interrupt bounds the interval across PM timer wraps.
     fn account(&mut self) {
         let now = crate::hal::timer::sample();
@@ -220,7 +220,7 @@ impl Scheduler {
         current.ticks = current.ticks.saturating_add(u64::from(delta));
     }
 }
-// PROCESS_INFO enumerates live described processes by index, in spawn
+// GET_PROCESS_INFO enumerates live described processes by index, in spawn
 // order. Enumeration ends at the first index with no process, so callers
 // never need a fixed process count.
 pub fn process_info(index: usize) -> (u64, u64, u64, bool) {
@@ -289,7 +289,7 @@ pub fn input_ready() {
 pub fn pid() -> u64 {
     RUN.with(|s| s.slots[s.current].pid)
 }
-// Keep the PROCESS_INFO memory figure honest as the current process
+// Keep the GET_PROCESS_INFO memory figure honest as the current process
 // grows and shrinks its dynamic heap.
 pub fn add_bytes(delta: i64) {
     RUN.with(|s| {

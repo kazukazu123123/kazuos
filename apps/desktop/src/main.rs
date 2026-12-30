@@ -8,7 +8,7 @@ mod screen;
 mod shell;
 mod window;
 fn now() -> u64 {
-    call(TIME_NS, 0, 0).0
+    call(MONOTONIC_NS, 0, 0).0
 }
 use input::{Devices, Input};
 use kazuos_abi::*;
@@ -26,7 +26,7 @@ pub extern "sysv64" fn _start(_: u64) -> ! {
     screen.present();
     #[cfg(feature = "selftest")]
     screen.verify();
-    call(PRESENT, 0, 0);
+    call(DISPLAY_PRESENT, 0, 0);
     #[cfg(feature = "selftest")]
     let (mut seen, start) = (0, now());
     let mut last_poll = 0;
@@ -76,6 +76,6 @@ pub extern "sysv64" fn _start(_: u64) -> ! {
                 exit(0)
             }
         }
-        call(WAIT, screen.next_tick(), 0);
+        call(WAIT_EVENT, screen.next_tick(), 0);
     }
 }

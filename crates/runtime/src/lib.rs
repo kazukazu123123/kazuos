@@ -5,7 +5,7 @@ use kazuos_abi::*;
 
 pub fn call(mut n: u64, a: u64, b: u64) -> (u64, u64, u64) {
     let (x, y);
-    // Register-only INT 80; OPEN and LOG borrow bounded user bytes.
+    // Register-only INT 80; DEVICE_OPEN and LOG_WRITE borrow bounded user bytes.
     unsafe {
         core::arch::asm!("int 0x80",inout("rax")n,in("rdi")a,in("rsi")b,out("rdx")x,out("rcx")y)
     }
@@ -39,15 +39,15 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     };
     use core::fmt::Write as _;
     let _ = write!(buffer, "panic: {info}");
-    call(LOG, buffer.bytes.as_ptr() as u64, buffer.len as u64);
+    call(LOG_WRITE, buffer.bytes.as_ptr() as u64, buffer.len as u64);
     exit(101)
 }
 
-pub fn send(pid: u64, msg: u64) {
-    assert_eq!(call(SEND, pid, msg).0, 0)
+pub fn ipc_send(pid: u64, msg: u64) {
+    assert_eq!(call(IPC_SEND, pid, msg).0, 0)
 }
-pub fn receive() -> Option<(u64, u64)> {
-    let (r, pid, msg) = call(RECEIVE, 0, 0);
+pub fn ipc_receive() -> Option<(u64, u64)> {
+    let (r, pid, msg) = call(IPC_RECEIVE, 0, 0);
     if r == AGAIN {
         return None;
     }
@@ -66,7 +66,7 @@ pub fn mem_free(ptr: *mut u8, pages: u64) -> bool {
 
 pub fn grant(i: usize, writable: bool) -> *mut u32 {
     assert_eq!(
-        call(BUFFER, i as u64, 0),
+        call(SURFACE_INFO, i as u64, 0),
         (0, SURFACE_PAGES * 4096, writable as u64)
     );
     (SHARED_BASE + i as u64 * SLOT_SIZE) as *mut u32

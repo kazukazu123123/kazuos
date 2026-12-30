@@ -13,7 +13,7 @@ impl Manager {
     }
     fn info_of(&self, pid: u64) -> (u64, u64, u64) {
         for index in 0.. {
-            let info = call(PROCESS_INFO, index, 0);
+            let info = call(GET_PROCESS_INFO, index, 0);
             if info.0 == pid || info.0 == NO_PROCESS {
                 return info;
             }
@@ -23,13 +23,13 @@ impl Manager {
     pub fn verify_idle(&self) {
         assert!(self.windows.is_empty());
         for slot in 0..SURFACE_SLOTS {
-            assert_eq!(call(BUFFER, slot as u64, 0).0, DENIED);
+            assert_eq!(call(SURFACE_INFO, slot as u64, 0).0, DENIED);
         }
-        assert_eq!(call(LAUNCH, SURFACE_SLOTS as u64, 0).0, INVALID);
+        assert_eq!(call(APP_LAUNCH, SURFACE_SLOTS as u64, 0).0, INVALID);
         // Enumeration holds exactly idle, init and the desktop.
         let mut pids = [0; 4];
         for (index, slot) in pids.iter_mut().enumerate() {
-            *slot = call(PROCESS_INFO, index as u64, 0).0;
+            *slot = call(GET_PROCESS_INFO, index as u64, 0).0;
         }
         assert_eq!(pids, [IDLE_PID, INIT_PID, DESKTOP, NO_PROCESS]);
         assert_eq!(call(START_SESSION, 0, 0).0, DENIED);
@@ -93,7 +93,7 @@ impl Manager {
         assert_eq!(self.focus, Some(notes_id));
         let second = self.pid_of(notes_id);
         assert!(second > first);
-        assert_eq!(call(END_APP, notes_id as u64, first).0, NO_PROCESS);
+        assert_eq!(call(APP_TERMINATE, notes_id as u64, first).0, NO_PROCESS);
         assert_eq!(self.info_of(second).0, second);
         let bar = s.h as i32 - 20;
         self.click(s, 20, bar);
@@ -170,7 +170,10 @@ impl Manager {
         let free = (0..SURFACE_SLOTS)
             .find(|id| self.win(*id).is_none())
             .unwrap();
-        assert_eq!(call(LAUNCH, free as u64, TASKMGR as u64).0, ALREADY_RUNNING);
+        assert_eq!(
+            call(APP_LAUNCH, free as u64, TASKMGR as u64).0,
+            ALREADY_RUNNING
+        );
         let Rect(x, y, _, _) = self.bounds(taskmgr_id);
         let (x, y) = (x + BORDER, y + TITLE);
         // Protected first and last rows must be harmless.
@@ -186,7 +189,7 @@ impl Manager {
         self.click(s, x + 460, y + 20);
         self.start();
         assert!(self.win(paint_id).is_none());
-        assert_eq!(call(SEND, paint, STOP).0, NO_PROCESS);
+        assert_eq!(call(IPC_SEND, paint, STOP).0, NO_PROCESS);
         assert_eq!(self.focus, Some(taskmgr_id));
         self.check_label(taskmgr_id, 326, 133, "taskmgr", 0xe6ebf0, 0x161c26);
         self.event(s, Input::Key(61, true));

@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 // Process list and selection adapted from kazuos-legacy/userspace/programs/taskmgr.rs.
 use kazuos_abi::*;
 use kazuos_gui::*;
-use kazuos_runtime::{call, send};
+use kazuos_runtime::{call, ipc_send};
 
 const END: Rect = Rect(440, 10, 108, 30);
 const TOP: i32 = 52;
@@ -32,9 +32,9 @@ struct Manager {
 impl Manager {
     fn refresh(&mut self) {
         self.rows.clear();
-        // PROCESS_INFO enumerates live processes by index until NO_PROCESS.
+        // GET_PROCESS_INFO enumerates live processes by index until NO_PROCESS.
         for index in 0.. {
-            let (pid, data, ticks) = call(PROCESS_INFO, index, 0);
+            let (pid, data, ticks) = call(GET_PROCESS_INFO, index, 0);
             if pid == NO_PROCESS {
                 break;
             }
@@ -70,7 +70,7 @@ impl Manager {
                     .iter()
                     .find(|p| Some(p.pid) == self.selected && !p.protected)
             {
-                send(DESKTOP, END_TASK | p.pid << 8);
+                ipc_send(DESKTOP, END_TASK | p.pid << 8);
                 self.selected = None;
             }
         }

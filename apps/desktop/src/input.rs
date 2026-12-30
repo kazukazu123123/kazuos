@@ -10,9 +10,9 @@ pub struct Devices {
 }
 impl Devices {
     pub fn open() -> Self {
-        let open = |path: &str| call(OPEN, path.as_ptr() as u64, path.len() as u64).0;
+        let open = |path: &str| call(DEVICE_OPEN, path.as_ptr() as u64, path.len() as u64).0;
         assert_eq!(open("/dev/input/other"), NO_FILE);
-        assert_eq!(call(OPEN, u64::MAX, 10).0, INVALID);
+        assert_eq!(call(DEVICE_OPEN, u64::MAX, 10).0, INVALID);
         let keyboard = open(KEYBOARD);
         let mouse = open(MOUSE);
         assert_ne!(keyboard, mouse);
@@ -20,11 +20,11 @@ impl Devices {
         Self { keyboard, mouse }
     }
     pub fn next(&mut self) -> Option<Input> {
-        let fd = call(NEXT_INPUT, 0, 0).0;
+        let fd = call(INPUT_NEXT_FD, 0, 0).0;
         if fd == AGAIN {
             return None;
         }
-        let (ret, a, b) = call(READ, fd, 0);
+        let (ret, a, b) = call(DEVICE_READ, fd, 0);
         assert_eq!(ret, 0);
         Some(if fd == self.mouse {
             Input::Mouse(a as i16, (a >> 16) as i16, b as u8)
@@ -36,8 +36,8 @@ impl Devices {
     #[cfg(feature = "selftest")]
     pub fn close(self) {
         for fd in [self.keyboard, self.mouse] {
-            assert_eq!(call(CLOSE, fd, 0).0, 0);
-            assert_eq!(call(READ, fd, 0).0, BAD_FD);
+            assert_eq!(call(DEVICE_CLOSE, fd, 0).0, 0);
+            assert_eq!(call(DEVICE_READ, fd, 0).0, BAD_FD);
         }
     }
 }

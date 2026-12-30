@@ -5,8 +5,8 @@ use crate::{
 };
 use alloc::vec::Vec;
 use kazuos_abi::{
-    AGAIN, APPS, DESKTOP, DESKTOP_IMAGE, END_APP, INVALID, LAUNCH, NO_PROCESS, SURFACE_PAGES,
-    SURFACE_SLOTS,
+    AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, INVALID, NO_PROCESS,
+    SURFACE_PAGES, SURFACE_SLOTS,
 };
 use kazuos_abi::{ALREADY_RUNNING, TASKMGR};
 
@@ -123,17 +123,17 @@ impl Session<'_> {
 
     fn serve(&mut self, op: u64, slot: usize, arg: u64) -> u64 {
         match op {
-            LAUNCH => self.launch(slot, arg as usize).unwrap_or_else(|e| {
+            APP_LAUNCH => self.launch(slot, arg as usize).unwrap_or_else(|e| {
                 log!("WARN", "launch {}: {}", APPS[arg as usize], e);
                 AGAIN
             }),
-            END_APP if self.children.iter().any(|c| c.slot == slot && c.pid == arg) => {
+            APP_TERMINATE if self.children.iter().any(|c| c.slot == slot && c.pid == arg) => {
                 let pos = self.children.iter().position(|c| c.slot == slot).unwrap();
                 let child = self.children.swap_remove(pos);
                 child.stop(&mut self.desktop.space, self.frames, slot);
                 0
             }
-            END_APP => NO_PROCESS,
+            APP_TERMINATE => NO_PROCESS,
             _ => INVALID,
         }
     }

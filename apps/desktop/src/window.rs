@@ -44,7 +44,7 @@ impl Window {
         if self.busy || self.len == 0 {
             return;
         }
-        if call(SEND, self.pid, self.queue[self.head]).0 != 0 {
+        if call(IPC_SEND, self.pid, self.queue[self.head]).0 != 0 {
             return;
         }
         self.busy = true;
@@ -133,7 +133,7 @@ impl Manager {
     }
     pub fn replies(&mut self) -> bool {
         let mut changed = false;
-        while let Some((pid, msg)) = os::receive() {
+        while let Some((pid, msg)) = os::ipc_receive() {
             let Some(i) = self
                 .windows
                 .iter()
@@ -173,7 +173,7 @@ impl Manager {
         // or exited without a close request.
         let mut live = alloc::vec::Vec::new();
         for index in 0.. {
-            let pid = call(PROCESS_INFO, index, 0).0;
+            let pid = call(GET_PROCESS_INFO, index, 0).0;
             if pid == NO_PROCESS {
                 break;
             }
@@ -233,7 +233,7 @@ impl Manager {
             self.raise(LAUNCHER);
             return;
         };
-        let pid = call(LAUNCH, id as u64, app as u64).0;
+        let pid = call(APP_LAUNCH, id as u64, app as u64).0;
         if !(DESKTOP + 1..=u32::MAX as u64).contains(&pid) {
             self.error = Some("Cannot start application");
             self.raise(LAUNCHER);
@@ -306,13 +306,13 @@ impl Manager {
             self.order.retain(|&id| id != i);
             let pos = self.windows.iter().position(|w| w.id == i).unwrap();
             let win = self.windows.remove(pos);
-            // Give a responsive application a chance to EXIT. END_APP also
+            // Give a responsive application a chance to EXIT. APP_TERMINATE also
             // handles a crashed or unresponsive child and waits for reclamation.
-            if call(SEND, win.pid, STOP).0 == 0 {
+            if call(IPC_SEND, win.pid, STOP).0 == 0 {
                 call(YIELD, 0, 0);
             }
-            assert_eq!(call(END_APP, i as u64, win.pid).0, 0);
-            assert_eq!(call(BUFFER, i as u64, 0).0, DENIED);
+            assert_eq!(call(APP_TERMINATE, i as u64, win.pid).0, 0);
+            assert_eq!(call(SURFACE_INFO, i as u64, 0).0, DENIED);
             if win.app != TASKMGR
                 && let Some(w) = self
                     .windows
@@ -510,7 +510,7 @@ impl Manager {
             self.replies();
             assert!(crate::now() < deadline, "client reply timeout");
             if self.pending() {
-                call(WAIT, 200_000_000, 0);
+                call(WAIT_EVENT, 200_000_000, 0);
             }
         }
     }

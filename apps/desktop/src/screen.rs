@@ -44,7 +44,7 @@ pub struct Screen {
 
 impl Screen {
     pub fn new() -> Self {
-        let (status, geometry, mode) = call(DISPLAY, 0, 0);
+        let (status, geometry, mode) = call(DISPLAY_MODE, 0, 0);
         assert_eq!(status, 0);
         let w = geometry as u32 as usize;
         let h = (geometry >> 32) as usize;

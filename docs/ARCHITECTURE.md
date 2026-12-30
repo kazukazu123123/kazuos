@@ -64,29 +64,29 @@ The loader reserves INITRD.CPIO of at most 16 MiB and passes its start and actua
 
 One process has one thread. It owns its own CR3, dedicated four-level tables, and pages; kernel mappings are shared supervisor-only. Switching sets CR3 and TSS.RSP0. The Ring 3 entry has CS=0x33, SS=0x2b, RSP mod 16 = 8, RDI=PID. A normal user exception abnormally terminates that thread, and user-owned pages are freed after join. If the result of the required init pair at boot is invalid, the boot check fails.
 
-The canonical prototype ABI is `crates/abi`. Via DPL 3 `int 0x80`, RAX is the number, RDI/RSI are arguments, and RAX is the result. Only the OPEN path (1 to 64 bytes) and the LOG text (at most 512 bytes) are copied from the user's private region. At each page boundary, present / user is checked at every level of the current CR3, and the data is fetched through the direct map. User pointers are not retained.
+The canonical prototype ABI is `crates/abi`. Via DPL 3 `int 0x80`, RAX is the number, RDI/RSI are arguments, and RAX is the result. Only the DEVICE_OPEN path (1 to 64 bytes) and the LOG_WRITE text (at most 512 bytes) are copied from the user's private region. At each page boundary, present / user is checked at every level of the current CR3, and the data is fetched through the direct map. User pointers are not retained.
 
-The user heap starts in a static 64 KiB BSS arena and grows through MEM_ALLOC in 256 KiB chunks (larger allocations request exactly the pages they need). Grown regions stay mapped for reuse until exit, when the kernel reclaims every dynamic heap page of the process, freed or not. The PROCESS_INFO memory figure includes dynamic heap pages.
+The user heap starts in a static 64 KiB BSS arena and grows through MEM_ALLOC in 256 KiB chunks (larger allocations request exactly the pages they need). Grown regions stay mapped for reuse until exit, when the kernel reclaims every dynamic heap page of the process, freed or not. The GET_PROCESS_INFO memory figure includes dynamic heap pages.
 
 | Number | Description |
 | --- | --- |
 | 0 EXIT | Uses RDI as the exit value and does not return |
 | 1 YIELD | Yields to the next runnable thread |
-| 2 PID / 3 TIME_NS | Returns its own PID / monotonic time |
-| 4 SEND | Sends the 64-bit value in RSI to the destination in RDI. The kernel attaches the source PID |
-| 5 RECEIVE | Takes the head entry; RDX=source, RCX=value |
-| 6 BUFFER | From a granted slot number, RDX=byte count, RCX=writability. Ungranted returns DENIED |
-| 7 OPEN | RDI=path start, RSI=length. On success RAX=fd (3 to 6); an invalid range returns INVALID, an unknown path NO_FILE |
-| 8 READ / 9 CLOSE | RDI=fd. Reads one event / closes the handle. A closed fd returns BAD_FD |
-| 10 WAIT | RDI=upper limit in ns. Returns on unread IPC, input (compositor only), or the deadline |
-| 11 NEXT_INPUT | The fd corresponding to the queue head. AGAIN if empty |
-| 12 DISPLAY / 13 PRESENT | Gets GOP dimensions, stride, and format / notifies that the first frame is complete. Screen transfer itself is Ring 3 |
-| 14 CLOCK | The firmware clock at boot. The taskbar uptime uses TIME_NS |
-| 15 LAUNCH | Desktop only. RDI=window slot, RSI=app number. Returns the new PID; out of range or misuse of a reserved slot returns INVALID, a duplicate Task Manager ALREADY_RUNNING, and inability to start AGAIN |
-| 16 END_APP | Desktop only. RDI=window slot, RSI=target PID. Reclaims the process matching both and returns 0; a mismatch returns NO_PROCESS |
-| 17 PROCESS_INFO | Desktop / taskmgr only. RDI=enumeration index (live processes counted in start order; past the end returns NO_PROCESS). RAX=PID, RDX low 32 bits are memory bytes and high 32 bits are the image number (0 to 3 are apps, 4 is desktop, 5 is init, 6 is idle), RCX=CPU ticks |
+| 2 GET_PID / 3 MONOTONIC_NS | Returns its own PID / monotonic time |
+| 4 IPC_SEND | Sends the 64-bit value in RSI to the destination in RDI. The kernel attaches the source PID |
+| 5 IPC_RECEIVE | Takes the head entry; RDX=source, RCX=value |
+| 6 SURFACE_INFO | From a granted slot number, RDX=byte count, RCX=writability. Ungranted returns DENIED |
+| 7 DEVICE_OPEN | RDI=path start, RSI=length. On success RAX=fd (3 to 6); an invalid range returns INVALID, an unknown path NO_FILE |
+| 8 DEVICE_READ / 9 DEVICE_CLOSE | RDI=fd. Reads one event / closes the handle. A closed fd returns BAD_FD |
+| 10 WAIT_EVENT | RDI=upper limit in ns. Returns on unread IPC, input (compositor only), or the deadline |
+| 11 INPUT_NEXT_FD | The fd corresponding to the queue head. AGAIN if empty |
+| 12 DISPLAY_MODE / 13 DISPLAY_PRESENT | Gets GOP dimensions, stride, and format / notifies that the first frame is complete. Screen transfer itself is Ring 3 |
+| 14 BOOT_CLOCK | The firmware clock at boot. The taskbar uptime uses MONOTONIC_NS |
+| 15 APP_LAUNCH | Desktop only. RDI=window slot, RSI=app number. Returns the new PID; out of range or misuse of a reserved slot returns INVALID, a duplicate Task Manager ALREADY_RUNNING, and inability to start AGAIN |
+| 16 APP_TERMINATE | Desktop only. RDI=window slot, RSI=target PID. Reclaims the process matching both and returns 0; a mismatch returns NO_PROCESS |
+| 17 GET_PROCESS_INFO | Desktop / taskmgr only. RDI=enumeration index (live processes counted in start order; past the end returns NO_PROCESS). RAX=PID, RDX low 32 bits are memory bytes and high 32 bits are the image number (0 to 3 are apps, 4 is desktop, 5 is init, 6 is idle), RCX=CPU ticks |
 | 18 START_SESSION | PID 1 only. Requests that the desktop start and waits until the session ends |
-| 19 LOG | RDI=text start, RSI=length (at most 512 bytes, UTF-8). Writes `pid=<pid> <text>` to the serial log. An invalid range or encoding returns INVALID |
+| 19 LOG_WRITE | RDI=text start, RSI=length (at most 512 bytes, UTF-8). Writes `pid=<pid> <text>` to the serial log. An invalid range or encoding returns INVALID |
 | 20 MEM_ALLOC | RDI=page count. Maps that many zeroed private RW+NX pages in the heap region and returns the first address. A zero or over-region count returns INVALID, exhausted address space or frames AGAIN |
 | 21 MEM_FREE | RDI=address, RSI=page count. Unmaps one exact MEM_ALLOC range of the caller and returns 0. Anything else returns INVALID and changes nothing |
 
@@ -96,7 +96,7 @@ Sending and receiving each use a 16-entry FIFO; success is 0, empty or full is A
 
 Following the FADT 8042 information, PS/2 translated scancodes (set 1, E0 as bit 8) and 3-byte mouse packets are decoded. Inside the interrupt, at most 32 bytes are processed and queued in a 128-entry kernel queue. If it is full, new events are dropped and counted. Input contents are not logged to serial. On a configuration where initialization fails, a warning is printed and boot continues without input. Pause, mouse wheel, and USB HID are not supported.
 
-This is a minimal device namespace, not a generic VFS. `/dev/input/mouse` returns dx in the low 16 bits of RDX, dy in the next 16 bits (signed, down is positive), and buttons in RCX. `/dev/input/keyboard` returns the code in RDX and the pressed flag in RCX. Each READ consumes only the corresponding kind and returns AGAIN if empty. There is a single queue, read in arrival order via NEXT_INPUT. OPEN / READ / CLOSE / NEXT_INPUT / DISPLAY / PRESENT are only for PID 10, which the kernel starts at a fixed PID. PIDs are not dynamically reused.
+This is a minimal device namespace, not a generic VFS. `/dev/input/mouse` returns dx in the low 16 bits of RDX, dy in the next 16 bits (signed, down is positive), and buttons in RCX. `/dev/input/keyboard` returns the code in RDX and the pressed flag in RCX. Each DEVICE_READ consumes only the corresponding kind and returns AGAIN if empty. There is a single queue, read in arrival order via INPUT_NEXT_FD. DEVICE_OPEN / DEVICE_READ / DEVICE_CLOSE / INPUT_NEXT_FD / DISPLAY_MODE / DISPLAY_PRESENT are only for PID 10, which the kernel starts at a fixed PID. PIDs are not dynamically reused.
 
 ## Desktop and shared memory
 
@@ -116,9 +116,9 @@ PS/2 IRQ → kernel input queue → /dev/input/mouse, keyboard
 - `crates/gui` provides software drawing, glyphs, buttons, and event formats. `apps/desktop` composites the grid-pattern wallpaper, windows, taskbar, and cursor. A normal scene change redraws the whole screen; a cursor move alone restores the old position and draws at the new one. Unlike the driver, US keyboard layout interpretation is done on the app side.
 - The canonical app list is `crates/abi/src/apps.rs`. Numbers are 0 to 3 in Notes / Calculator / Paint / Task Manager order, separate from PIDs. Each window has an independent PID, CR3, shared surface, and IPC queue. There is no fixed limit on the number of windows; a shared surface slot is allocated when one opens and reused when it closes. How many can be open at once is determined by the address layout (at most 192 surfaces) and physical memory (about 1.2 MiB per surface for the shared surface and snapshot). Task Manager is single-instance per app; at startup it try_locks a kernel Mutex and holds the guard until the process is reclaimed. Selecting it again brings the existing window to the front. Arbitrary paths cannot be executed.
 - The boot task holds physical page management and process ownership. Desktop passes start and end requests and waits for the response, so desktop's CR3 is inactive while shared pages are added or removed. Reloading CR3 on resume discards stale translations. BSP only.
-- Minimizing keeps execution going. On close, STOP is sent, and even if there is no response the target is stopped with END_APP. The read-side shared mapping and dedicated page tables are removed, the client is joined, and its dedicated and shared frames are freed. The compositor-only image cache stays resident. After a restart, messages from the old PID are discarded. Desktop detects abnormal termination about once a second and reclaims it.
+- Minimizing keeps execution going. On close, STOP is sent, and even if there is no response the target is stopped with APP_TERMINATE. The read-side shared mapping and dedicated page tables are removed, the client is joined, and its dedicated and shared frames are freed. The compositor-only image cache stays resident. After a restart, messages from the old PID are discarded. Desktop detects abnormal termination about once a second and reclaims it.
 - Task Manager is permitted by the kernel-assigned image number. The memory column shows the private pages at startup (including page tables) and the app's shared drawing surface in KiB, excluding GOP. Idle shows the size of its dedicated kernel stack. End task sends the target PID to desktop over IPC, which verifies the sender and target before terminating it. Idle, init, desktop, and taskmgr are excluded.
-- CPU ticks are not a count of 100 Hz interrupts but elapsed ACPI PM timer counts (3,579,545 Hz). The scheduler adds the difference on interrupt return, on WAIT and YIELD, or when the current task's statistics are queried. It is an approximation including interrupt and system call processing time, and idle includes HLT time. 24 / 32-bit wrap is corrected on the assumption that the periodic interrupt interval is shorter than one counter wrap.
+- CPU ticks are not a count of 100 Hz interrupts but elapsed ACPI PM timer counts (3,579,545 Hz). The scheduler adds the difference on interrupt return, on WAIT_EVENT and YIELD, or when the current task's statistics are queried. It is an approximation including interrupt and system call processing time, and idle includes HLT time. 24 / 32-bit wrap is corrected on the assumption that the periodic interrupt interval is shorter than one counter wrap.
 - A minimum 640x480, 4 KiB aligned, 32-bit GOP is required. The visible region is rounded to pages and checked to be within the GOP range and at most 64 MiB. The display is the same `up H:MM:SS` as the old version.
 
 ## Current limitations

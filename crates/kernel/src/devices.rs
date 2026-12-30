@@ -40,7 +40,7 @@ pub struct Files([Option<bool>; 4]);
 impl Files {
     pub const EMPTY: Self = Self([None; 4]);
     pub fn io(&mut self, op: u64, arg: u64, len: u64) -> (u64, u64, u64) {
-        if op == OPEN {
+        if op == DEVICE_OPEN {
             let mut buf = [0; 64];
             let Some(path) = user::copy_path(arg, len, &mut buf) else {
                 return (INVALID, 0, 0);
@@ -58,7 +58,7 @@ impl Files {
             self.0[i] = Some(mouse);
             return (i as u64 + 3, 0, 0);
         }
-        if op == NEXT_INPUT {
+        if op == INPUT_NEXT_FD {
             let Some(event) = input::front() else {
                 return (AGAIN, 0, 0);
             };
@@ -78,7 +78,7 @@ impl Files {
         let Some(mouse) = *slot else {
             return (BAD_FD, 0, 0);
         };
-        if op == CLOSE {
+        if op == DEVICE_CLOSE {
             *slot = None;
             return (0, 0, 0);
         }
