@@ -5,7 +5,7 @@ use kazuos_abi::*;
 
 pub fn call(mut n: u64, a: u64, b: u64) -> (u64, u64, u64) {
     let (x, y);
-    // Register-only INT 80; OPEN is the only operation borrowing user bytes.
+    // Register-only INT 80; OPEN and LOG borrow bounded user bytes.
     unsafe {
         core::arch::asm!("int 0x80",inout("rax")n,in("rdi")a,in("rsi")b,out("rdx")x,out("rcx")y)
     }
@@ -17,7 +17,29 @@ pub fn exit(n: u64) -> ! {
 }
 #[cfg(not(test))]
 #[panic_handler]
-fn panic(_: &core::panic::PanicInfo) -> ! {
+fn panic(info: &core::panic::PanicInfo) -> ! {
+    // Format into a fixed stack buffer. The heap may be the thing that
+    // failed, so the panic path must not allocate.
+    struct Buffer {
+        bytes: [u8; 512],
+        len: usize,
+    }
+    impl core::fmt::Write for Buffer {
+        fn write_str(&mut self, s: &str) -> core::fmt::Result {
+            let room = self.bytes.len() - self.len;
+            let take = room.min(s.len());
+            self.bytes[self.len..self.len + take].copy_from_slice(&s.as_bytes()[..take]);
+            self.len += take;
+            Ok(())
+        }
+    }
+    let mut buffer = Buffer {
+        bytes: [0; 512],
+        len: 0,
+    };
+    use core::fmt::Write as _;
+    let _ = write!(buffer, "panic: {info}");
+    call(LOG, buffer.bytes.as_ptr() as u64, buffer.len as u64);
     exit(101)
 }
 

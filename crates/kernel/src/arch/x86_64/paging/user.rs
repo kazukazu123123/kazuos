@@ -35,7 +35,10 @@ fn user_page(addr: u64) -> Option<u64> {
     None
 }
 pub fn copy_path(start: u64, len: u64, out: &mut [u8; 64]) -> Option<&[u8]> {
-    if start < BASE || start.checked_add(len)? > END || len == 0 || len > 64 {
+    copy_bytes(start, len, out)
+}
+pub fn copy_bytes(start: u64, len: u64, out: &mut [u8]) -> Option<&[u8]> {
+    if start < BASE || start.checked_add(len)? > END || len == 0 || len > out.len() as u64 {
         return None;
     }
     let result = &mut out[..len as usize];

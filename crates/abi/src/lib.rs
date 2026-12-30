@@ -58,6 +58,7 @@ pub const LAUNCH: u64 = 15;
 pub const END_APP: u64 = 16;
 pub const PROCESS_INFO: u64 = 17;
 pub const START_SESSION: u64 = 18;
+pub const LOG: u64 = 19;
 pub const SURFACE_PAGES: u64 = 152;
 pub const SHARED_BASE: u64 = 0x4000_0020_0000;
 pub const SLOT_SIZE: u64 = 0x20_0000;

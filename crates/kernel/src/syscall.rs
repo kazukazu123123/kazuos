@@ -36,7 +36,7 @@ impl Inbox {
     }
 }
 
-// OPEN copies only bounded private user bytes; no pointer is retained.
+// OPEN and LOG copy only bounded private user bytes; no pointer is retained.
 pub fn dispatch(n: u64, a: u64, b: u64) -> (u64, u64, u64, bool) {
     let result = match n {
         EXIT => {
@@ -68,6 +68,19 @@ pub fn dispatch(n: u64, a: u64, b: u64) -> (u64, u64, u64, bool) {
             }
             let (r, x, y) = scheduler::files(|files| files.io(n, a, b));
             return (r, x, y, false);
+        }
+        LOG => {
+            let mut buf = [0; 512];
+            match crate::arch::paging::user::copy_bytes(a, b, &mut buf) {
+                Some(bytes) => match core::str::from_utf8(bytes) {
+                    Ok(text) => {
+                        log!("USER", "pid={} {}", scheduler::pid(), text);
+                        0
+                    }
+                    Err(_) => INVALID,
+                },
+                None => INVALID,
+            }
         }
         WAIT => {
             scheduler::wait_event(a);
