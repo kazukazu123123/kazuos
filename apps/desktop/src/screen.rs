@@ -132,7 +132,7 @@ impl Screen {
                 if self.rgb {
                     expected.swap_bytes() >> 8
                 } else {
-                    expected
+                    expected & 0xffffff
                 }
             );
         }

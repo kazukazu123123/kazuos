@@ -22,14 +22,14 @@ struct Paint {
 impl Paint {
     fn frame(&mut self, event: u64, c: &mut Canvas) {
         if event == PAINT {
-            c.px.fill(WHITE);
+            c.fill(WHITE);
             *self = Self::default()
         }
         if event & 255 == POINTER {
             let (x, y, b) = coords(event);
             let down = b & 1 != 0;
             if self.clear.update(CLEAR, x, y, b) {
-                c.px.fill(WHITE)
+                c.fill(WHITE)
             }
             if down && !self.held {
                 self.drawing = y >= 38;

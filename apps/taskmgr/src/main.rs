@@ -198,7 +198,7 @@ impl Manager {
         }
         self.refresh();
         self.scroll = self.scroll.min(self.max_scroll(c));
-        c.px.fill(0x161c26);
+        c.fill(0x161c26);
         for (x, s) in [
             (12, "PID"),
             (76, "Memory (KiB)"),

@@ -22,6 +22,9 @@ struct Window {
     busy: bool,
     source: *const u32,
     snapshot: Vec<u32>,
+    // Every snapshot pixel has alpha 255. Only then may this window
+    // occlude windows below it during recomposition.
+    opaque: bool,
     queue: [u64; QUEUE],
     head: usize,
     len: usize,
@@ -57,8 +60,10 @@ impl Window {
         // A client has no new drawing request until its reply is copied.
         // Never trust it to provide a buffer address, length or stride.
         let (w, h) = SIZES[self.app];
+        self.opaque = true;
         for (i, d) in self.snapshot[..(w * h) as usize].iter_mut().enumerate() {
             *d = unsafe { self.source.add(i).read_volatile() };
+            self.opaque &= *d >> 24 == 255;
         }
         self.busy = false;
     }
@@ -74,7 +79,14 @@ impl Window {
         for yy in y.max(0).max(c.clip.1)..(y + h).min(c.h).min(c.clip.1 + c.clip.3) {
             let p = (yy * c.w + left) as usize;
             let q = ((yy - y) * w + left - x) as usize;
-            c.px[p..p + n].copy_from_slice(&self.snapshot[q..q + n]);
+            let src = &self.snapshot[q..q + n];
+            if self.opaque {
+                c.px[p..p + n].copy_from_slice(src);
+            } else {
+                for (d, &px) in c.px[p..p + n].iter_mut().zip(src) {
+                    *d = blend_alpha(*d, px);
+                }
+            }
         }
     }
 }
@@ -286,8 +298,9 @@ impl Manager {
         let (w, h) = SIZES[app];
         assert!((w * h) as u64 * 4 <= SURFACE_PAGES * 4096);
         // Private snapshot in the compositor heap, sized to the app.
-        // A stable copy keeps client writes out of the scene.
-        let snapshot = alloc::vec![PANEL; (w * h) as usize];
+        // A stable copy keeps client writes out of the scene. It starts
+        // fully transparent until the client first commits.
+        let snapshot = alloc::vec![0; (w * h) as usize];
         let (fw, fh) = (w + 2 * BORDER, h + TITLE + BORDER);
         let off = self.cascade * 24;
         self.cascade = (self.cascade + 1) % 16;
@@ -305,6 +318,7 @@ impl Manager {
             busy: false,
             source: os::grant(id as u64, false),
             snapshot,
+            opaque: false,
             queue: [0; QUEUE],
             head: 0,
             len: 0,
@@ -566,11 +580,12 @@ impl Manager {
             if !self.visible(i) || !self.bounds(i).intersects(region) {
                 continue;
             }
-            // Frames and client surfaces are opaque, so a window fully
-            // covered by one above it contributes nothing to the scene.
+            // A window fully covered by an opaque window above it
+            // contributes nothing to the scene. A transparent surface
+            // above it lets it show through, so it must still draw.
             let r = self.bounds(i);
             let covered = self.order[z + 1..].iter().any(|&above| {
-                if !self.visible(above) {
+                if !self.visible(above) || (above != LAUNCHER && !self.win(above).unwrap().opaque) {
                     return false;
                 }
                 let a = self.bounds(above);

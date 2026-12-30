@@ -8,11 +8,24 @@ pub struct Canvas<'a> {
     pub clip: Rect,
 }
 
+// Surface pixels are ARGB8888. Drawing helpers set the alpha byte to
+// opaque; a client that wants transparency writes alpha explicitly,
+// and an unwritten pixel stays zero, which is fully transparent.
+pub const OPAQUE: u32 = 0xff00_0000;
+
 pub fn blend(a: u32, b: u32, t: u32) -> u32 {
     let t = t.min(256);
     let rb = 0xff00ff;
     ((((a & rb) * (256 - t) + (b & rb) * t) >> 8) & rb)
         | ((((a & 0xff00) * (256 - t) + (b & 0xff00) * t) >> 8) & 0xff00)
+}
+// Composite one ARGB source pixel over an opaque destination.
+pub fn blend_alpha(dst: u32, src: u32) -> u32 {
+    match src >> 24 {
+        0 => dst,
+        255 => src | OPAQUE,
+        alpha => blend(dst, src, alpha) | OPAQUE,
+    }
 }
 impl<'a> Canvas<'a> {
     pub fn new(px: &'a mut [u32], w: i32, h: i32) -> Self {
@@ -24,15 +37,21 @@ impl<'a> Canvas<'a> {
             clip: Rect(0, 0, w, h),
         }
     }
+    pub fn fill(&mut self, c: u32) {
+        self.px.fill(c | OPAQUE)
+    }
+    pub fn clear(&mut self) {
+        self.px.fill(0)
+    }
     pub fn pixel(&mut self, x: i32, y: i32, c: u32) {
         if self.clip.contains(x, y) && (0..self.w).contains(&x) && (0..self.h).contains(&y) {
-            self.px[(y * self.w + x) as usize] = c
+            self.px[(y * self.w + x) as usize] = c | OPAQUE
         }
     }
     pub fn tint(&mut self, x: i32, y: i32, c: u32, t: u32) {
         if self.clip.contains(x, y) && (0..self.w).contains(&x) && (0..self.h).contains(&y) {
             let p = &mut self.px[(y * self.w + x) as usize];
-            *p = blend(*p, c, t)
+            *p = blend(*p, c, t) | OPAQUE
         }
     }
     pub fn rect(&mut self, r: Rect, c: u32) {
@@ -60,10 +79,10 @@ impl<'a> Canvas<'a> {
             let i = row * self.w;
             let span = &mut self.px[(i + left) as usize..(i + right) as usize];
             if alpha == 256 {
-                span.fill(c)
+                span.fill(c | OPAQUE)
             } else {
                 for p in span {
-                    *p = blend(*p, c, alpha)
+                    *p = blend(*p, c, alpha) | OPAQUE
                 }
             }
         }
@@ -114,8 +133,8 @@ mod tests {
         assert_eq!(FONT_7X14.len(), 95 * GLYPH_H as usize);
         let mut pixels = [0; 16 * 14];
         Canvas::new(&mut pixels, 16, 14).text(0, 0, 1, "A~");
-        assert_eq!(pixels[2 * 16 + 3], 1);
-        assert_eq!(pixels[3 * 16 + 8 + 1], 1);
+        assert_eq!(pixels[2 * 16 + 3], 1 | OPAQUE);
+        assert_eq!(pixels[3 * 16 + 8 + 1], 1 | OPAQUE);
         let r = Rect(20, 10, 40, 16);
         let mut b = crate::Button::default();
         for (x, buttons) in [(0, 1), (24, 1), (24, 0), (24, 1), (60, 0), (24, 1)] {
@@ -131,15 +150,18 @@ mod tests {
         let mut c = Canvas::new(&mut pixels, 10, 10);
         c.round(Rect(-6, -6, 9, 9), 2, 0x112233);
         c.rect(Rect(13, 0, 2, 3), 1);
-        assert_eq!(c.px[0], 0x112233);
+        assert_eq!(c.px[0], 0x112233 | OPAQUE);
         assert_eq!(c.px[4], 0);
         assert_eq!(blend(0, 0xffffff, 128), 0x7f7f7f);
+        assert_eq!(blend_alpha(0x112233, 0), 0x112233);
+        assert_eq!(blend_alpha(0, 0x80ffffff), 0x7f7f7f | OPAQUE);
+        assert_eq!(blend_alpha(0, 0xff112233), 0x112233 | OPAQUE);
         let mut c = Canvas::new(&mut pixels, 10, 10);
         c.clip = Rect(2, 2, 3, 3);
         c.rect(Rect(0, 0, 10, 10), 7);
         c.pixel(9, 9, 7);
-        assert_eq!(c.px[2 * 10 + 2], 7);
-        assert_eq!(c.px[4 * 10 + 4], 7);
+        assert_eq!(c.px[2 * 10 + 2], 7 | OPAQUE);
+        assert_eq!(c.px[4 * 10 + 4], 7 | OPAQUE);
         assert_eq!(c.px[5 * 10 + 5], 0);
         assert_eq!(c.px[9 * 10 + 9], 0);
         assert_eq!(Rect(0, 0, 4, 4).union(Rect(6, 2, 4, 4)), Rect(0, 0, 10, 6));

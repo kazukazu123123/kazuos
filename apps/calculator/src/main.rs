@@ -105,7 +105,7 @@ impl Calc {
             }
             _ => {}
         }
-        c.px.fill(PANEL);
+        c.fill(PANEL);
         let label = Label::<16>::format(format_args!("{}", self.value));
         let text = if self.error { "Error" } else { label.text() };
         c.framed(Rect(8, 8, c.w - 16, 30), INK, WHITE);

@@ -41,7 +41,7 @@ impl Manager {
         let mut buf = [0; 16 * 8 * 14];
         let width = width(s) as usize;
         let pixels = &mut buf[..width * 14];
-        pixels.fill(bg);
+        pixels.fill(bg | OPAQUE);
         Canvas::new(pixels, width as i32, 14).text(0, 0, fg, s);
         let win = self.win(index).unwrap();
         for row in 0..14 {
@@ -142,14 +142,17 @@ impl Manager {
         self.move_to(s, x + 120, y + 95, 0);
         self.start();
         self.draw(s);
-        assert_eq!(s.pixels[(y + 95) as usize * s.w + (x + 105) as usize], INK);
+        assert_eq!(
+            s.pixels[(y + 95) as usize * s.w + (x + 105) as usize],
+            INK | OPAQUE
+        );
 
         self.event(s, Input::Key(56, true));
         self.event(s, Input::Key(15, true));
         assert_eq!(self.focus, Some(LAUNCHER));
         self.draw(s);
         let r = self.launcher;
-        assert_eq!(s.pixels[r.1 as usize * s.w + r.0 as usize], ACCENT);
+        assert_eq!(s.pixels[r.1 as usize * s.w + r.0 as usize], ACCENT | OPAQUE);
         self.event(s, Input::Key(56, false));
         let task = shell::button(r, TASKMGR);
         self.click(s, task.0 + 6, task.1 + 6);
@@ -198,8 +201,27 @@ impl Manager {
         assert!(self.pid_of(paint_id) > paint);
         assert_eq!(
             self.win(paint_id).unwrap().snapshot[(95 * SIZES[PAINT_APP].0 + 105) as usize],
-            WHITE
+            WHITE | OPAQUE
         );
+        // Transparent and semi-transparent surface pixels composite
+        // over what is below instead of replacing it.
+        {
+            let win = self.win_mut(paint_id).unwrap();
+            win.snapshot[0] = 0;
+            win.snapshot[1] = 0x80ff_ffff;
+            win.snapshot[2] = 0xff11_2233;
+            win.opaque = false;
+            let mut pixels = alloc::vec![0x0011_2233; 8 * 8];
+            let mut canvas = Canvas::new(&mut pixels, 8, 8);
+            win.draw(&mut canvas, Rect(-BORDER, -TITLE, 8, 8));
+            assert_eq!(pixels[0], 0x0011_2233);
+            assert_eq!(pixels[1], blend_alpha(0x0011_2233, 0x80ff_ffff));
+            assert_eq!(pixels[2], 0xff11_2233);
+            win.snapshot[0] = WHITE | OPAQUE;
+            win.snapshot[1] = WHITE | OPAQUE;
+            win.snapshot[2] = WHITE | OPAQUE;
+            win.opaque = true;
+        }
         self.hide(taskmgr_id, true);
         for code in [29, 42, 1] {
             self.event(s, Input::Key(code, true));

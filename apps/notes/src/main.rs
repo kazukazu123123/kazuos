@@ -70,7 +70,7 @@ impl Notes {
             }
             _ => {}
         }
-        c.px.fill(PANEL);
+        c.fill(PANEL);
         c.button(BLANK, "New", self.new_button.pressed);
         c.framed(Rect(6, 34, c.w - 12, c.h - 40), INK, WHITE);
         let count = Label::<32>::format(format_args!("{} / 1024", self.len));
