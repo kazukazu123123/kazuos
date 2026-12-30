@@ -1,6 +1,12 @@
 use super::{call, exit, grant, ipc_receive, ipc_send};
 use kazuos_abi::*;
-use kazuos_gui::{COMMIT, Canvas, SIZES, STOP};
+use kazuos_gui::{COMMIT, Canvas, SET_BLUR, SIZES, STOP};
+
+/// Ask the compositor to blur the backdrop behind the transparent
+/// parts of this window surface, or to stop doing so.
+pub fn set_backdrop_blur(on: bool) {
+    ipc_send(DESKTOP, SET_BLUR | (on as u64) << 8);
+}
 
 /// Run one application with its own writable surface. Only accept desktop commands.
 pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {

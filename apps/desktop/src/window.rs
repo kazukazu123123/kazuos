@@ -25,6 +25,7 @@ struct Window {
     // Every snapshot pixel has alpha 255. Only then may this window
     // occlude windows below it during recomposition.
     opaque: bool,
+    blur: bool,
     queue: [u64; QUEUE],
     head: usize,
     len: usize,
@@ -70,6 +71,9 @@ impl Window {
     fn draw(&self, c: &mut Canvas, r: Rect) {
         let (w, h) = SIZES[self.app];
         let (x, y) = (r.0 + BORDER, r.1 + TITLE);
+        if self.blur && !self.opaque {
+            shell::blur_region(c, Rect(x, y, w, h));
+        }
         let left = x.max(0).max(c.clip.0);
         let right = (x + w).min(c.w).min(c.clip.0 + c.clip.2);
         if right <= left {
@@ -208,6 +212,17 @@ impl Manager {
                 }
                 continue;
             }
+            if msg & 255 == SET_BLUR {
+                let on = msg >> 8 & 1 != 0;
+                if self.win(i).unwrap().blur != on {
+                    self.win_mut(i).unwrap().blur = on;
+                    if self.visible(i) {
+                        self.invalidate_id(i);
+                        changed = true;
+                    }
+                }
+                continue;
+            }
             if msg == COMMIT && self.win(i).unwrap().busy {
                 let visible = self.visible(i);
                 self.win_mut(i).unwrap().commit();
@@ -319,6 +334,7 @@ impl Manager {
             source: os::grant(id as u64, false),
             snapshot,
             opaque: false,
+            blur: false,
             queue: [0; QUEUE],
             head: 0,
             len: 0,

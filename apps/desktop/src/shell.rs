@@ -117,6 +117,48 @@ fn glass(c: &mut Canvas) {
     c.glass(Rect(0, top, c.w, 1), 0, 0x9cc4f0, 90);
 }
 
+// Blur the already composed backdrop inside a window client rect.
+// The region is copied with a margin first, so repeated partial
+// recompositions blur the fresh backdrop, never blurred pixels.
+pub fn blur_region(c: &mut Canvas, rect: Rect) {
+    let target = rect.intersect(c.clip).intersect(Rect(0, 0, c.w, c.h));
+    if target.is_empty() {
+        return;
+    }
+    let margin = 24;
+    let area = Rect(
+        target.0 - margin,
+        target.1 - margin,
+        target.2 + 2 * margin,
+        target.3 + 2 * margin,
+    )
+    .intersect(Rect(0, 0, c.w, c.h));
+    let (aw, ah) = (area.2 as usize, area.3 as usize);
+    let mut copy = alloc::vec![0; aw * ah];
+    for y in 0..ah {
+        let at = (area.1 as usize + y) * c.w as usize + area.0 as usize;
+        copy[y * aw..(y + 1) * aw].copy_from_slice(&c.px[at..at + aw]);
+    }
+    for _ in 0..3 {
+        for row in copy.chunks_exact_mut(aw) {
+            blur_line(row, 1, aw)
+        }
+        for x in 0..aw {
+            blur_line(&mut copy[x..], aw, ah)
+        }
+    }
+    for y in target.1..target.1 + target.3 {
+        let at = (y as usize) * c.w as usize + target.0 as usize;
+        let from = (y - area.1) as usize * aw + (target.0 - area.0) as usize;
+        for (d, &px) in c.px[at..at + target.2 as usize]
+            .iter_mut()
+            .zip(&copy[from..from + target.2 as usize])
+        {
+            *d = px | OPAQUE;
+        }
+    }
+}
+
 pub struct Tasks {
     // Opening order stays independent of stacking order.
     ids: Vec<usize>,

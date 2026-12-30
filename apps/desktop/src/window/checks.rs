@@ -221,7 +221,30 @@ impl Manager {
             win.snapshot[1] = WHITE | OPAQUE;
             win.snapshot[2] = WHITE | OPAQUE;
             win.opaque = true;
+            // Backdrop blur averages a checkerboard behind a fully
+            // transparent surface instead of showing it sharply.
+            for px in win.snapshot.iter_mut() {
+                *px = 0;
+            }
+            win.opaque = false;
+            win.blur = true;
+            let mut pixels: Vec<u32> = (0..64 * 64)
+                .map(|i| {
+                    if (i % 64 + i / 64) % 2 == 0 {
+                        0xff00_0000
+                    } else {
+                        0xffff_ffff
+                    }
+                })
+                .collect();
+            let mut canvas = Canvas::new(&mut pixels, 64, 64);
+            win.draw(&mut canvas, Rect(-BORDER, -TITLE, 64, 64));
+            let center = pixels[32 * 64 + 32] & 0xffffff;
+            assert!(center > 0x202020 && center < 0xdfdfdf);
+            win.blur = false;
+            win.enqueue(PAINT);
         }
+        self.start();
         self.hide(taskmgr_id, true);
         for code in [29, 42, 1] {
             self.event(s, Input::Key(code, true));

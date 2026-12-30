@@ -40,6 +40,9 @@ pub const END_TASK: u64 = 3;
 pub const STOP: u64 = 4;
 pub const KEY: u64 = 5;
 pub const POINTER: u64 = 6;
+// Client to compositor: bit 8 requests backdrop blur behind the
+// transparent parts of the window surface. Default is off.
+pub const SET_BLUR: u64 = 7;
 pub const WHITE: u32 = 0xffffff;
 pub const INK: u32 = 0;
 pub const PANEL: u32 = 0xe8e8e8;
