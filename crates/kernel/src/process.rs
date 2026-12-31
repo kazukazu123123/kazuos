@@ -102,15 +102,15 @@ pub struct Init {
 }
 impl Init {
     pub fn desktop(self, info: &BootInfo, kernel: &Tables, frames: &mut Frames) {
-        let stack_pages = manager::desktop(info, kernel, frames);
+        let session_pages = manager::desktop(info, kernel, frames);
         SESSION_END.signal();
         assert_eq!(self.process.wait(frames), 0, "init failed");
-        // Kernel stacks stay mapped for init, its probe peer, the desktop
+        // Kernel stacks and heap growth stay mapped for init, its probe peer, the desktop
         // and every client thread spawned in the session. The session
         // figure already includes its stack page tables.
         let (free, used) = frames.stats();
         let fault = if cfg!(feature = "fault") { 1 } else { 0 };
-        let permanent = (stack_pages + (2 + fault) * 16) * PAGE;
+        let permanent = (session_pages + (2 + fault) * 16) * PAGE;
         assert_eq!(
             (free + permanent, used - permanent),
             self.before,

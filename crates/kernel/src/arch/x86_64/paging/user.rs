@@ -250,7 +250,7 @@ pub fn mem_alloc(pages: u64) -> Result<u64, u64> {
     // table list, map nodes). Refuse before allocating when the
     // metadata plus a reserve for cleanup paths cannot fit, so a
     // process looping MEM_ALLOC reports OUT_OF_MEMORY instead of
-    // exhausting the fixed kernel heap and panicking.
+    // exhausting the kernel heap and panicking.
     let metadata = pages.saturating_mul(16).saturating_add(64 * 1024);
     if (crate::memory::heap::free() as u64) < metadata {
         return Err(OUT_OF_MEMORY);

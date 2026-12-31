@@ -73,6 +73,8 @@ pub extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     debug::phase(6);
     scheduler::init(&mut tables, &mut frames);
     scheduler::verify();
+    #[cfg(feature = "selftest")]
+    memory::heap::verify_growth();
     debug::phase(7);
     sync::verify();
     debug::phase(8);

@@ -29,7 +29,7 @@ CPU-specific instructions, exception entry, and page tables live in `arch/x86_64
 | --- | --- |
 | Low sparse direct map | Equal to the physical address. Normal RAM and the stack are RW+NX; BootInfo, the initramfs, and ACPI are RO+NX. Aligned parts also use 2 MiB pages. Page 0 is unmapped |
 | GOP, LAPIC, I/O APIC | Individual identity maps, RW+NX, UC via PWT+PCD. If PAT is present, entry 0=WB and 3=UC are requested |
-| `0xffff_a000_0000_0000` | Fixed 2 MiB heap, RW+NX. Uses linked_list_allocator's LockedHeap and alloc |
+| `0xffff_a000_0000_0000` | Kernel heap, RW+NX, 2 MiB at boot growing on demand in 1 MiB chunks to a 32 MiB cap by pinning fresh frames. Uses linked_list_allocator's LockedHeap and alloc; growth coalesces with a hole at the old top and stops while 1 MiB of frames remain |
 | `0x0000_4000_0000_0000` | Each ELF and stack in the first 2 MiB of the 512 GiB user branch. Configurations using the same PML4 slot as the kernel direct map are rejected. Page directories for higher regions are created on demand |
 | `0x0000_4000_0020_0000` | Shared surface region, 256 GiB of address space. Each surface is allocated dynamically at a 2 MiB stride, first-fit over the compositor's live grants, and its address is reused after the window closes. Only permitted pages are mapped, so physical memory runs out long before the layout does |
 | `0x0000_4040_0000_0000` | Dynamic heap region, 1 GiB of address space above the surface region. MEM_ALLOC maps zeroed private RW+NX pages here, MEM_FREE unmaps one exact allocation, and exit reclaims the rest |
@@ -42,7 +42,7 @@ CPU-specific instructions, exception entry, and page tables live in `arch/x86_64
 
 Physical pages are taken only from writable WB ConventionalMemory of at least 1 MiB. Runtime, MMIO, ACPI, Loader, Boot Services, and reserved regions are not reused. The management table is one byte per frame up to the maximum target physical page; it is allocated in contiguous RAM and excluded. Freeable allocations are distinguished from fixed pages, and out-of-range, unaligned, reserved, and double frees are rejected. The used statistic is the amount allocated from this pool and does not include firmware reservations.
 
-Its own four-level tables are built, translations for the stack, BootInfo, GOP, and so on are verified, and CR3 is updated. Page changes after the switch invalidate the local TLB. The kernel tables and kernel heap backing are fixed pages; empty intermediate tables are not reclaimed, the kernel heap does not grow, and other CPUs' TLBs are not invalidated. Dynamic user heap mappings invalidate the local TLB entry for each page they map or unmap.
+Its own four-level tables are built, translations for the stack, BootInfo, GOP, and so on are verified, and CR3 is updated. Page changes after the switch invalidate the local TLB. The kernel tables and kernel heap backing are pinned pages; empty intermediate tables are not reclaimed. The kernel heap grows inside one page directory under the shared supervisor branch, so existing address spaces see new heap pages without a root update, and other CPUs' TLBs are not invalidated. Dynamic user heap mappings invalidate the local TLB entry for each page they map or unmap.
 
 ## Exceptions, interrupts, and time
 

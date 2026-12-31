@@ -21,7 +21,9 @@ static REPLY: Semaphore = Semaphore::new(0);
 static REQUEST: Cell<Option<(u64, u64, u64)>> = Cell::new(None);
 static RESULT: Cell<u64> = Cell::new(0);
 
-// Launch headroom. One launch retains a few KiB of kernel heap per
+// Launch headroom. The kernel heap grows on demand and keeps a
+// low-water free margin, so this reserve only bites at the heap
+// cap or when frames run low. One launch retains a few KiB of kernel heap per
 // process (page list, grant and directory map nodes, surface backing
 // list, scheduler and child slots) and transiently collects one
 // range per live window while placing the surface, about 6 KiB at
@@ -99,6 +101,9 @@ struct Session<'a> {
     // Pinned stack pages at session start. Kernel stacks and their
     // page tables are permanent per spawned thread.
     stack_idle: usize,
+    // Pinned kernel heap pages at session start. Heap growth is
+    // permanent, so leak checks account for it like stacks.
+    heap_idle: usize,
     // Desktop pages owned at session start. Surface page tables stay
     // mapped for reuse, so growth past this is resident, not leaked.
     owned_idle: u64,
@@ -321,10 +326,11 @@ impl Session<'_> {
     }
 }
 
-// Returns the pinned stack pages the session added, desktop included.
+// Returns the permanent pages the session added, desktop stacks and kernel heap growth included.
 pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     let before = frames.stats();
     let stack_before = scheduler::stack_pages();
+    let heap_before = heap::pinned_pages();
     let elf = binary(info, "bin/desktop.kxe", KXE_MAGIC);
     let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).expect("invalid desktop");
     let mut space = load(kernel, frames, &image, elf).expect("load desktop");
@@ -349,6 +355,7 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         drivers: Vec::new(),
         next: DESKTOP + 1,
         stack_idle: scheduler::stack_pages(),
+        heap_idle: heap::pinned_pages(),
         owned_idle: 0,
     };
     session.owned_idle = session.desktop.space.owned_bytes();
@@ -363,6 +370,7 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     // it did when the kernel started it before the desktop.
     let idle = session.frames.stats();
     session.stack_idle = scheduler::stack_pages();
+    session.heap_idle = heap::pinned_pages();
     loop {
         READY.wait();
         let Some((op, id, arg)) = REQUEST.with(Option::take) else {
@@ -377,7 +385,8 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
             let (free, used) = session.frames.stats();
             let permanent = (session.desktop.space.owned_bytes() - session.owned_idle) / PAGE
                 + heap_pages(session.desktop.space.root()) as u64
-                + (scheduler::stack_pages() - session.stack_idle) as u64;
+                + (scheduler::stack_pages() - session.stack_idle) as u64
+                + (heap::pinned_pages() - session.heap_idle) as u64;
             let permanent = permanent * PAGE;
             assert_eq!((free + permanent, used - permanent), idle, "app frame leak");
         }
@@ -399,12 +408,12 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     let code = session.desktop.wait(session.frames);
     crate::debug::set_session(false);
     assert_eq!(code, 0, "desktop failed");
-    // Kernel stacks and their page tables stay mapped for every thread
+    // Kernel stacks, their page tables and any kernel heap growth stay mapped for every thread
     // spawned in the session, including the desktop itself. Everything
     // else must be returned.
     let (free, used) = frames.stats();
     let stack_pages = (scheduler::stack_pages() - stack_before) as u64;
-    let permanent = stack_pages * PAGE;
+    let permanent = (stack_pages + (heap::pinned_pages() - heap_before) as u64) * PAGE;
     assert_eq!(
         (free + permanent, used - permanent),
         before,
@@ -414,5 +423,5 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         "INFO",
         "Ring 3: /dev/input/mouse and keyboard, GUI interaction + surface reap OK"
     );
-    stack_pages
+    stack_pages + (heap::pinned_pages() - heap_before) as u64
 }

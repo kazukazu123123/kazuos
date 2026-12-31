@@ -40,9 +40,10 @@ pub fn current_root() -> u64 {
     Cr3::read().0.start_address().as_u64()
 }
 
-// Kernel page tables and frames, published after init for late stack growth.
-// The owners live in the boot task for the whole session. Only the BSP
-// edits them, and it never holds two live references at once.
+// Kernel page tables and frames, published after init for late stack
+// and heap growth. The owners live in the boot task for the whole
+// session. Only the BSP edits them, with interrupts masked, and a
+// borrower never uses its own reference across a growth call.
 static mut TABLES: *mut Tables = core::ptr::null_mut();
 static mut FRAMES: *mut Frames = core::ptr::null_mut();
 pub unsafe fn publish(tables: *mut Tables, frames: *mut Frames) {
@@ -53,6 +54,17 @@ pub unsafe fn publish(tables: *mut Tables, frames: *mut Frames) {
 }
 pub unsafe fn take() -> (&'static mut Tables, &'static mut Frames) {
     unsafe { (&mut *TABLES, &mut *FRAMES) }
+}
+// Like take, but None before publication. Heap growth uses this so
+// early boot allocations simply fail instead of dereferencing null.
+pub unsafe fn try_take() -> Option<(&'static mut Tables, &'static mut Frames)> {
+    unsafe {
+        if TABLES.is_null() || FRAMES.is_null() {
+            None
+        } else {
+            Some((&mut *TABLES, &mut *FRAMES))
+        }
+    }
 }
 /// The root must share the entire supervisor map and outlive the scheduled thread.
 pub unsafe fn switch(root: u64) {
