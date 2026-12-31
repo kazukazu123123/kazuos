@@ -2,17 +2,16 @@
 // driver claims hardware from the kernel. A claim is exclusive:
 // while it stands, only the claiming process may use the ports,
 // receive the IRQ, or see the MMIO mapping, and the claim is
-// released when the process exits. Only images in
-// KDM_DRIVER_IMAGES may claim anything; ordinary apps and the
-// compositor get DENIED, so a window app can never touch hardware
-// directly. Port I/O stays kernel-mediated (no IOPB is granted),
-// which keeps every access checked against the claimed ranges.
-//
-// There is no catalog driver yet: init is the bootstrap driver
-// and exercises the mechanism against the RTC ports in its
-// selftest. PS/2 stays a kernel driver; a future USB or audio
-// driver is a catalog image added to the allowlist, claiming its
-// BAR MMIO and IRQ here and registering its device node for apps.
+// released when the process exits. Only a process loaded as a
+// driver, from a .kdm file through KDM_LOAD, may claim
+// anything; ordinary apps and the compositor get DENIED, so a
+// window app can never touch hardware directly. There is no
+// image allowlist. Init keeps bootstrap access for its
+// selftest. Port I/O stays kernel-mediated (no IOPB is
+// granted), which keeps every access checked against the
+// claimed ranges. PS/2 stays a kernel driver; a future USB or
+// audio driver is a .kdm catalog file claiming its BAR MMIO
+// and IRQ here and registering its device node for apps.
 use crate::{arch::Port, bsp::Cell, interrupt};
 use alloc::vec::Vec;
 use kazuos_abi::*;
@@ -29,8 +28,8 @@ struct Claim {
 }
 static CLAIMS: Cell<Vec<Claim>> = Cell::new(Vec::new());
 
-fn allowed(image: u64) -> bool {
-    KDM_DRIVER_IMAGES.contains(&(image as usize))
+fn allowed(pid: u64) -> bool {
+    pid == INIT_PID || crate::scheduler::is_driver()
 }
 // Port ranges the kernel itself owns. Claiming any overlap is
 // DENIED, so a driver cannot take the PIC, PIT, PS/2 controller,
@@ -93,8 +92,8 @@ pub fn pending(pid: u64) -> bool {
     })
 }
 
-pub fn claim(pid: u64, image: u64, kind: u64, base: u64, len: u64) -> (u64, u64) {
-    if !allowed(image) {
+pub fn claim(pid: u64, kind: u64, base: u64, len: u64) -> (u64, u64) {
+    if !allowed(pid) {
         return (DENIED, 0);
     }
     match kind {
@@ -181,8 +180,8 @@ fn unclaim(claim: &Claim, unmap: bool) {
         _ => {}
     }
 }
-pub fn release(pid: u64, image: u64, kind: u64, base: u64, len: u64) -> u64 {
-    if !allowed(image) {
+pub fn release(pid: u64, kind: u64, base: u64, len: u64) -> u64 {
+    if !allowed(pid) {
         return DENIED;
     }
     let claim = CLAIMS.with(|claims| {
@@ -227,8 +226,8 @@ fn port_claimed(pid: u64, port: u64, width: u64) -> bool {
         })
     })
 }
-pub fn port_read(pid: u64, image: u64, port: u64, width: u64) -> (u64, u64) {
-    if !allowed(image) {
+pub fn port_read(pid: u64, port: u64, width: u64) -> (u64, u64) {
+    if !allowed(pid) {
         return (DENIED, 0);
     }
     if !matches!(width, 1 | 2 | 4) || port + width > 0x1_0000 {
@@ -248,8 +247,8 @@ pub fn port_read(pid: u64, image: u64, port: u64, width: u64) -> (u64, u64) {
     };
     (0, value)
 }
-pub fn port_write(pid: u64, image: u64, port: u64, width: u64, value: u64) -> u64 {
-    if !allowed(image) {
+pub fn port_write(pid: u64, port: u64, width: u64, value: u64) -> u64 {
+    if !allowed(pid) {
         return DENIED;
     }
     if !matches!(width, 1 | 2 | 4) || port + width > 0x1_0000 {
@@ -270,8 +269,8 @@ pub fn port_write(pid: u64, image: u64, port: u64, width: u64, value: u64) -> u6
 // Take one pending interrupt on a claimed IRQ. AGAIN means none
 // has arrived yet; the driver waits in WAIT_EVENT, which a
 // pending claimed IRQ wakes.
-pub fn irq_wait(pid: u64, image: u64, irq: u64) -> u64 {
-    if !allowed(image) {
+pub fn irq_wait(pid: u64, irq: u64) -> u64 {
+    if !allowed(pid) {
         return DENIED;
     }
     CLAIMS.with(|claims| {

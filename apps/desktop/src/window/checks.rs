@@ -41,7 +41,12 @@ impl Manager {
         for (index, slot) in pids.iter_mut().enumerate() {
             *slot = call(GET_PROCESS_INFO, index as u64, 0).0;
         }
-        assert_eq!(pids, [IDLE_PID, INIT_PID, RTC_PID, DESKTOP, NO_PROCESS]);
+        // The RTC driver may have been unloaded and reloaded
+        // during the check, so its PID and position vary.
+        assert_eq!(pids[4], NO_PROCESS);
+        for pid in [IDLE_PID, INIT_PID, DESKTOP] {
+            assert!(pids.contains(&pid), "missing pid {pid}");
+        }
         // The RTC driver publishes /dev/rtc: an HH:MM:SS line on
         // read, seconds and date on ioctl, writes refused. The
         // desktop is not a driver image, so registering a node
@@ -689,6 +694,35 @@ impl Manager {
         self.replies();
         assert!(self.win(stuck_id).is_none());
         assert_eq!(self.info_of(stuck_pid).0, NO_PROCESS);
+        // Driver load/unload: APP_LAUNCH cannot start a driver,
+        // KDM_UNLOAD removes /dev/rtc, KDM_LOAD brings it back
+        // under a fresh PID, and a second load is refused.
+        assert_eq!(
+            call(APP_LAUNCH, self.next_id as u64, RTC_IMAGE as u64).0,
+            INVALID
+        );
+        assert_eq!(os::kdm_load(0), Err(ALREADY_RUNNING));
+        assert_eq!(os::kdm_unload(99), Err(INVALID));
+        assert_eq!(os::kdm_unload(0), Ok(()));
+        assert_eq!(os::file_open(DEV_RTC), Err(NOT_FOUND));
+        let driver_pid = os::kdm_load(0).unwrap();
+        assert!(driver_pid > DESKTOP);
+        // The driver registers /dev/rtc asynchronously; poll
+        // until the node appears instead of assuming it is up.
+        let deadline = crate::now() + 5_000_000_000;
+        let rtc = loop {
+            match os::file_open(DEV_RTC) {
+                Ok(fd) => break fd,
+                Err(NOT_FOUND) => {
+                    assert!(crate::now() < deadline, "rtc driver did not register");
+                    call(WAIT_EVENT, 1_000_000, 0);
+                }
+                Err(e) => panic!("open /dev/rtc: {e}"),
+            }
+        };
+        let mut line = [0; 16];
+        assert_eq!(os::file_read(rtc, &mut line), Ok(9));
+        assert_eq!(os::file_close(rtc), Ok(()));
         self.check_instances(s);
         // At the minimum supported width, exercise the legacy page switcher
         // with more entries than fit on one page.

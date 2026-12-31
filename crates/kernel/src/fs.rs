@@ -139,6 +139,14 @@ enum Device {
     Null,
     Zero,
 }
+// Who is calling: PID and image for IPC sender stamps and
+// device ownership, and whether the process was loaded as a
+// KDM driver. Read by dispatch before the run queue borrow.
+pub struct Caller {
+    pub pid: u64,
+    pub image: u64,
+    pub driver: bool,
+}
 pub struct Files([Option<Kind>; MAX_FDS]);
 impl Files {
     pub fn empty() -> Self {
@@ -189,7 +197,8 @@ impl Files {
     fn slot(&mut self, fd: u64) -> Option<&mut Kind> {
         self.0.get_mut(fd.checked_sub(3)? as usize)?.as_mut()
     }
-    pub fn io(&mut self, op: u64, a: u64, b: u64, c: u64, pid: u64, image: u64) -> (u64, u64, u64) {
+    pub fn io(&mut self, op: u64, a: u64, b: u64, c: u64, caller: Caller) -> (u64, u64, u64) {
+        let Caller { pid, image, driver } = caller;
         match op {
             FILE_OPEN => self.open(a, b, pid),
             FILE_READ => self.read(a, b, c, pid),
@@ -231,7 +240,7 @@ impl Files {
                 Some(Kind::Ipc { .. }) => (0, FILE_KIND_IPC, 0),
                 None => (BAD_FD, 0, 0),
             },
-            KDM_REGISTER_DEVICE => self.register_device(a, b, c, pid, image),
+            KDM_REGISTER_DEVICE => self.register_device(a, b, c, pid, driver),
             KDM_DEVICE_REQUEST => self.device_request(a, b, c, pid),
             // The caller PID rides back in RDX so dispatch can wake
             // it after releasing the scheduler lock.
@@ -281,10 +290,7 @@ impl Files {
             Kind::Device(Device::Null)
         } else if path == b"dev/zero" {
             Kind::Device(Device::Zero)
-        } else if let Some(device) = path
-            .strip_prefix(b"dev/")
-            .and_then(|name| device::lookup(name))
-        {
+        } else if let Some(device) = path.strip_prefix(b"dev/").and_then(device::lookup) {
             let handle = device.open_handle();
             Kind::Driver {
                 device,
@@ -390,7 +396,7 @@ impl Files {
         len: u64,
         out: u64,
         pid: u64,
-        image: u64,
+        driver: bool,
     ) -> (u64, u64, u64) {
         let mut raw = [0; KDM_DEVICE_NAME_MAX];
         let Some(name) = user::copy_bytes(ptr, len, &mut raw) else {
@@ -400,7 +406,7 @@ impl Files {
         // RDX happens to hold. Then validate the out buffer
         // before registering, so a bad pointer cannot leave a
         // node behind.
-        if !KDM_DRIVER_IMAGES.contains(&(image as usize)) {
+        if pid != INIT_PID && !driver {
             return (DENIED, 0, 0);
         }
         if out != 0 && !user::writable(out, KDM_DEVICE_NAME_MAX as u64) {
@@ -409,7 +415,7 @@ impl Files {
         if self.0.iter().all(Option::is_some) {
             return (TOO_MANY_FILES, 0, 0);
         }
-        match device::register(name, pid, image) {
+        match device::register(name, pid, driver) {
             Ok(device) => {
                 let assigned = device.name().len() as u64;
                 if out != 0 && !user::write_bytes(out, device.name().as_bytes()) {

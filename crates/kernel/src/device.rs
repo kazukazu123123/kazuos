@@ -79,8 +79,8 @@ fn valid_name(name: &[u8]) -> bool {
 fn reserved(name: &str) -> bool {
     matches!(name, "input" | "null" | "zero") || name.starts_with("input/")
 }
-pub fn register(name: &[u8], pid: u64, image: u64) -> Result<Arc<Device>, u64> {
-    if !KDM_DRIVER_IMAGES.contains(&(image as usize)) {
+pub fn register(name: &[u8], pid: u64, driver: bool) -> Result<Arc<Device>, u64> {
+    if pid != INIT_PID && !driver {
         return Err(DENIED);
     }
     // A trailing '#' asks for auto-numbering: the kernel

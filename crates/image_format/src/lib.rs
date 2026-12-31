@@ -19,7 +19,7 @@ pub const HEADER_LEN: usize = 16;
 // Verify the header against the expected magic and return the
 // ELF bytes behind it. Any mismatch is None, which the loader
 // reports as an invalid executable.
-pub fn strip_header<'a>(bytes: &'a [u8], magic: [u8; 4]) -> Option<&'a [u8]> {
+pub fn strip_header(bytes: &[u8], magic: [u8; 4]) -> Option<&[u8]> {
     if bytes.len() <= HEADER_LEN || bytes[..4] != magic {
         return None;
     }

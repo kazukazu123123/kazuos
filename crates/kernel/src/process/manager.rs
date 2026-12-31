@@ -6,8 +6,9 @@ use crate::{
 };
 use alloc::vec::Vec;
 use kazuos_abi::{
-    AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, INVALID, NO_PROCESS,
-    OUT_OF_MEMORY, SIZES, SURFACE_MAX_H, SURFACE_MAX_W, SURFACE_RESIZE, surface_pages,
+    AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, DRIVERS, INVALID, KDM_LOAD,
+    KDM_UNLOAD, NO_PROCESS, OUT_OF_MEMORY, SIZES, SURFACE_MAX_H, SURFACE_MAX_W, SURFACE_RESIZE,
+    surface_pages,
 };
 use kazuos_abi::{ALREADY_RUNNING, LAUNCHER_APP, TASKMGR};
 
@@ -81,12 +82,19 @@ impl Child {
     }
 }
 
+struct DriverChild {
+    index: usize,
+    pid: u64,
+    process: Process,
+}
+
 struct Session<'a> {
     kernel: &'a Tables,
     frames: &'a mut Frames,
     info: &'a BootInfo,
     desktop: Process,
     children: Vec<Child>,
+    drivers: Vec<DriverChild>,
     next: u64,
     // Pinned stack pages at session start. Kernel stacks and their
     // page tables are permanent per spawned thread.
@@ -180,6 +188,77 @@ impl Session<'_> {
         Ok(pid)
     }
 
+    // Load one catalog driver from /drv/<name>.kdm. The path,
+    // extension and KDM header are all verified, and the new
+    // process is marked as a driver, which is what permits its
+    // KDM claims and device registration. There is no surface
+    // and no window: drivers are headless.
+    fn load_driver(&mut self, index: usize, pid: u64) -> Result<u64, &'static str> {
+        if index >= DRIVERS.len() {
+            return Ok(INVALID);
+        }
+        if self.drivers.iter().any(|d| d.index == index) {
+            return Ok(ALREADY_RUNNING);
+        }
+        if heap::free() < KERNEL_HEAP_RESERVE {
+            return Ok(OUT_OF_MEMORY);
+        }
+        let path = alloc::format!("drv/{}.kdm", DRIVERS[index]);
+        let file = archive::executable(archive_bytes(self.info), &path).ok_or("missing driver")?;
+        let elf = strip_header(file, KDM_MAGIC).ok_or("invalid driver header")?;
+        let image =
+            Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).ok_or("invalid driver ELF")?;
+        let segments: u64 = image.segments[..image.count]
+            .iter()
+            .map(|seg| seg.bytes.div_ceil(PAGE))
+            .sum();
+        if self.frames.stats().0 / PAGE < segments + 48 + FRAME_RESERVE_PAGES {
+            return Ok(OUT_OF_MEMORY);
+        }
+        let space = load(self.kernel, self.frames, &image, elf)?;
+        let bytes = space.owned_bytes();
+        let thread = interrupts::without_interrupts(|| {
+            let thread =
+                unsafe { scheduler::spawn_user(space.root(), image.entry, END - 8, pid, 0) }?;
+            scheduler::set_driver(&thread);
+            scheduler::describe(&thread, None, kazuos_abi::RTC_IMAGE + index, bytes);
+            Some(thread)
+        });
+        let Some(thread) = thread else {
+            space.release(self.frames);
+            return Err("thread creation OOM");
+        };
+        let process = Process { space, thread };
+        self.drivers.push(DriverChild {
+            index,
+            pid,
+            process,
+        });
+        log!("INFO", "kdm: loaded {} pid={}", path, pid);
+        Ok(pid)
+    }
+    // Stop one loaded driver and reclaim it. Stopping closes
+    // its descriptors, which unregisters its device nodes, and
+    // join releases its hardware claims.
+    fn unload_driver(&mut self, index: usize) -> u64 {
+        if index >= DRIVERS.len() {
+            return INVALID;
+        }
+        let Some(pos) = self.drivers.iter().position(|d| d.index == index) else {
+            return NO_PROCESS;
+        };
+        let driver = self.drivers.swap_remove(pos);
+        scheduler::stop_thread(&driver.process.thread);
+        let _ = driver.process.wait(self.frames);
+        log!(
+            "INFO",
+            "kdm: unloaded drv/{}.kdm pid={}",
+            DRIVERS[index],
+            driver.pid
+        );
+        0
+    }
+
     fn serve(&mut self, op: u64, id: u64, arg: u64) -> u64 {
         match op {
             APP_LAUNCH => self.launch(id, arg as usize).unwrap_or_else(|e| {
@@ -218,6 +297,22 @@ impl Session<'_> {
                 0
             }
             APP_TERMINATE => NO_PROCESS,
+            KDM_LOAD => {
+                let pid = self.next;
+                match self.load_driver(arg as usize, pid) {
+                    Ok(value) => {
+                        if value == pid {
+                            self.next += 1;
+                        }
+                        value
+                    }
+                    Err(e) => {
+                        log!("WARN", "kdm load {}: {}", arg, e);
+                        error_code(e)
+                    }
+                }
+            }
+            KDM_UNLOAD => self.unload_driver(arg as usize),
             _ => INVALID,
         }
     }
@@ -237,38 +332,35 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     // The desktop owns the framebuffer from here; kernel logs stay on
     // serial until the session ends. The panic screen still draws.
     crate::debug::set_session(true);
-    // The RTC driver runs for the whole session and publishes
-    // /dev/rtc. It is a headless catalog driver, not a window.
-    let rtc_elf = binary(info, "drv/rtc.kdm", KDM_MAGIC);
-    let rtc_image = Image::parse_at(rtc_elf, BASE, END - BASE - STACK - PAGE).expect("invalid rtc");
-    let rtc_space = load(kernel, frames, &rtc_image, rtc_elf).expect("load rtc");
-    let rtc = interrupts::without_interrupts(|| {
-        let p = Process::start(rtc_space, rtc_image.entry, kazuos_abi::RTC_PID);
-        scheduler::describe(
-            &p.thread,
-            None,
-            kazuos_abi::RTC_IMAGE,
-            p.space.owned_bytes(),
-        );
-        p
-    });
     let desktop = interrupts::without_interrupts(|| {
         let p = Process::start(space, image.entry, DESKTOP);
         scheduler::describe(&p.thread, None, DESKTOP_IMAGE, p.space.owned_bytes());
         p
     });
-    let idle = frames.stats();
+    let idle;
     let mut session = Session {
         kernel,
         frames,
         info,
         desktop,
         children: Vec::new(),
+        drivers: Vec::new(),
         next: DESKTOP + 1,
         stack_idle: scheduler::stack_pages(),
         owned_idle: 0,
     };
     session.owned_idle = session.desktop.space.owned_bytes();
+    // The RTC driver runs for the whole session and publishes
+    // /dev/rtc. It loads through the same path as KDM_LOAD,
+    // keeping its fixed PID 3.
+    let loaded = session
+        .load_driver(0, kazuos_abi::RTC_PID)
+        .expect("load rtc driver");
+    assert_eq!(loaded, kazuos_abi::RTC_PID);
+    // The leak check baseline includes the session driver, as
+    // it did when the kernel started it before the desktop.
+    idle = session.frames.stats();
+    session.stack_idle = scheduler::stack_pages();
     loop {
         READY.wait();
         let Some((op, id, arg)) = REQUEST.with(Option::take) else {
@@ -290,16 +382,19 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         RESULT.with(|r| *r = value);
         REPLY.signal();
     }
-    for child in session.children {
+    for child in core::mem::take(&mut session.children) {
         let id = child.id;
         child.stop(&mut session.desktop.space, session.frames, id)
     }
+    // Drivers serve until the session ends, then each is
+    // unloaded: stopped, device nodes unregistered, claims
+    // released, and reclaimed like any other process. This runs
+    // before the desktop wait moves the desktop out of session.
+    while let Some(driver) = session.drivers.first() {
+        let index = driver.index;
+        session.unload_driver(index);
+    }
     let code = session.desktop.wait(session.frames);
-    // The driver serves until the session ends, then it is
-    // stopped and reaped like any other process. Closing its
-    // descriptors unregisters /dev/rtc and releases its claim.
-    scheduler::stop_thread(&rtc.thread);
-    let _ = rtc.wait(session.frames);
     crate::debug::set_session(false);
     assert_eq!(code, 0, "desktop failed");
     // Kernel stacks and their page tables stay mapped for every thread

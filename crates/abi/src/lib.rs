@@ -158,7 +158,7 @@ pub const READ_ONLY: u64 = u64::MAX - 13;
 // pending claimed IRQ also wakes WAIT_EVENT, so drivers wait
 // there and then take the interrupt. Overlapping claims return
 // ALREADY_EXISTS, kernel-owned resources DENIED, and every KDM
-// call from a non-driver image DENIED. Claims are released on
+// call from a process not loaded as a driver DENIED. Claims are released on
 // process exit.
 pub const KDM_CLAIM: u64 = 31;
 pub const KDM_RELEASE: u64 = 32;
@@ -208,7 +208,7 @@ pub const KDM_MMIO: u64 = 2;
 // and the rest is read data; for an ioctl the data is the two
 // return values, RDX then RCX, as little-endian u64s. A close
 // operation needs no reply. Only the registering process may
-// take requests or reply, and only driver images may register.
+// take requests or reply, and only driver processes may register.
 pub const KDM_REGISTER_DEVICE: u64 = 36;
 pub const KDM_DEVICE_REQUEST: u64 = 37;
 pub const KDM_DEVICE_REPLY: u64 = 38;
@@ -222,10 +222,22 @@ pub const KDM_OP_CLOSE: u64 = 4;
 // the date packed as year << 32 | month << 16 | day. Reading
 // /dev/rtc returns an HH:MM:SS line instead.
 pub const RTC_IOCTL_TIME: u64 = 1;
-// Images allowed to claim hardware and register devices. Init is
-// the bootstrap driver, rtc is the first catalog driver, and
-// ordinary apps never are listed.
-pub const KDM_DRIVER_IMAGES: &[usize] = &[INIT_IMAGE, RTC_IMAGE];
+// KDM_LOAD / KDM_UNLOAD manage catalog drivers. KDM_LOAD takes
+// RDI=driver index into DRIVERS and loads /drv/<name>.kdm,
+// verifying the .kdm extension, the /drv placement and the KDM
+// header; it returns the driver PID, or ALREADY_RUNNING when
+// that driver is already loaded. KDM_UNLOAD takes the same
+// index, stops the driver, unregisters its device nodes,
+// releases its claims and reclaims it; an unloaded driver
+// returns NO_PROCESS. Both are desktop-only: the compositor is
+// the session owner, and ordinary apps get DENIED. A process
+// loaded this way is marked as a driver, which is what allows
+// KDM_CLAIM and KDM_REGISTER_DEVICE; there is no image
+// allowlist. Init keeps bootstrap access for its selftest.
+// APP_LAUNCH never loads a driver: its catalog is /bin/*.kxe
+// only, and the KXE header check rejects a renamed .kdm.
+pub const KDM_LOAD: u64 = 39;
+pub const KDM_UNLOAD: u64 = 40;
 // MMIO claims map here, above the dynamic heap region.
 pub const KDM_MMIO_BASE: u64 = HEAP_END;
 pub const KDM_MMIO_END: u64 = KDM_MMIO_BASE + (64 << 20);

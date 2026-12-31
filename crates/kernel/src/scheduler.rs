@@ -35,6 +35,10 @@ struct Task {
     status: u64,
     pid: u64,
     image: Option<usize>,
+    // Loaded through KDM_LOAD (or by the kernel at session
+    // start) from a .kdm file. This, not an image allowlist,
+    // is what permits KDM claims and device registration.
+    driver: bool,
     slot: Option<u64>,
     bytes: u64,
     ticks: u64,
@@ -50,6 +54,7 @@ impl Task {
             status: 0,
             pid: kazuos_abi::NO_PROCESS,
             image: None,
+            driver: false,
             slot: None,
             bytes: 0,
             ticks: 0,
@@ -89,6 +94,7 @@ pub fn init(pt: &mut Tables, frames: &mut Frames) {
             saved: unsafe { arch::initial(top(IDLE), idle) },
             pid: kazuos_abi::IDLE_PID,
             image: Some(kazuos_abi::IDLE_IMAGE),
+            driver: false,
             slot: None,
             bytes: STACK,
             state: State::Ready,
@@ -217,12 +223,21 @@ pub unsafe fn spawn_user(
             // Set at spawn so IPC sender identity is correct from
             // the first message, before describe() adds slot/bytes.
             image: Some(image),
+            driver: false,
             ..Task::empty()
         };
         Some(Thread(id))
     })
 }
 
+pub fn set_driver(thread: &Thread) {
+    RUN.with(|s| s.slots[thread.0].driver = true);
+}
+// Whether the current process was loaded as a KDM driver. Init
+// is the bootstrap exception, checked by PID at the call sites.
+pub fn is_driver() -> bool {
+    RUN.with(|s| s.slots[s.current].driver)
+}
 pub fn describe(thread: &Thread, slot: Option<u64>, image: usize, bytes: u64) {
     RUN.with(|s| {
         let t = &mut s.slots[thread.0];

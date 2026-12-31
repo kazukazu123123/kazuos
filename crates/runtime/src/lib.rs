@@ -138,6 +138,24 @@ pub fn kdm_irq_wait(irq: u64, timeout_ns: u64) -> Result<(), u64> {
         }
     }
 }
+// Load a catalog driver (/drv/<name>.kdm) by DRIVERS index.
+// Desktop only; returns the driver PID. A driver already
+// loaded returns ALREADY_RUNNING.
+pub fn kdm_load(driver: u64) -> Result<u64, u64> {
+    match call(KDM_LOAD, driver, 0).0 {
+        pid if pid < u32::MAX as u64 => Ok(pid),
+        error => Err(error),
+    }
+}
+// Unload a catalog driver by DRIVERS index: it is stopped, its
+// device nodes unregister, its claims release, and it is
+// reclaimed. Desktop only.
+pub fn kdm_unload(driver: u64) -> Result<(), u64> {
+    match call(KDM_UNLOAD, driver, 0).0 {
+        0 => Ok(()),
+        error => Err(error),
+    }
+}
 // Register a device node under /dev. The name is relative to
 // /dev and may nest (audio/card0d1p). The returned registration
 // fd serves requests; closing it unregisters the node. Driver
