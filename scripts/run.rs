@@ -78,7 +78,7 @@ pub fn launch(out: &Path, files: &Files, opt: &Options, expected: Option<&str>) 
         &mut fs::File::open(vars)?,
         &mut fs::File::create_new(&nvram)?,
     )?;
-    image::create(&disk, files)?;
+    image::create(&disk, files, &opt.cmdline)?;
     eprintln!("Serial: {}", log.display());
     let mut cmd = Command::new(qemu);
     cmd.args([

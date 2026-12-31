@@ -14,6 +14,54 @@ static PHASE: AtomicUsize = AtomicUsize::new(0);
 // serial only. Drawing them on the GOP would flash log text over the
 // session whenever a log line is emitted, for example on window launch.
 static SESSION: AtomicBool = AtomicBool::new(false);
+// Kernel log ring buffer behind /dev/klog. Only kernel log!
+// lines and serial_line markers land here; app LOG_WRITE text
+// is serial-only and never enters the ring. total counts every
+// byte ever written, so a reader offset stays meaningful after
+// the ring wraps: bytes older than total - KLOG_CAP are gone.
+pub const KLOG_CAP: usize = 32 * 1024;
+struct Klog {
+    buf: [u8; KLOG_CAP],
+    total: u64,
+}
+static KLOG: crate::bsp::Cell<Klog> = crate::bsp::Cell::new(Klog {
+    buf: [0; KLOG_CAP],
+    total: 0,
+});
+fn klog_push(byte: u8) {
+    KLOG.with(|k| {
+        k.buf[(k.total % KLOG_CAP as u64) as usize] = byte;
+        k.total += 1;
+    });
+}
+// Oldest readable offset, for a fresh /dev/klog open.
+pub fn klog_start() -> u64 {
+    KLOG.with(|k| k.total.saturating_sub(KLOG_CAP as u64))
+}
+pub fn klog_len() -> u64 {
+    KLOG.with(|k| k.total.min(KLOG_CAP as u64))
+}
+// Copy ring bytes from offset into out, advancing offset past
+// what was copied. An offset that fell behind the ring jumps
+// to the oldest byte still held. Returns the byte count; 0
+// means caught up, and a later call picks up newer lines.
+pub fn klog_read(offset: &mut u64, out: &mut [u8]) -> usize {
+    KLOG.with(|k| {
+        let oldest = k.total.saturating_sub(KLOG_CAP as u64);
+        if *offset < oldest {
+            *offset = oldest;
+        }
+        if *offset > k.total {
+            *offset = k.total;
+        }
+        let count = ((k.total - *offset) as usize).min(out.len());
+        for (i, slot) in out[..count].iter_mut().enumerate() {
+            *slot = k.buf[((*offset + i as u64) % KLOG_CAP as u64) as usize];
+        }
+        *offset += count as u64;
+        count
+    })
+}
 const STAGES: [&str; 11] = [
     "boot", "cpu", "frames", "paging", "heap", "platform", "threads", "sync", "process", "input",
     "idle",
@@ -52,7 +100,9 @@ fn put(c: char) {
     if c == '\n' {
         serial::put(b'\r')
     }
-    serial::put(if c.is_ascii() { c as u8 } else { b'?' });
+    let byte = if c.is_ascii() { c as u8 } else { b'?' };
+    serial::put(byte);
+    klog_push(byte);
     if SESSION.load(Relaxed) {
         return;
     }
@@ -147,9 +197,30 @@ pub fn panic_screen(stage: &str, info: &core::panic::PanicInfo, rip: u64, rsp: u
     CURSOR.store(0, Relaxed);
 }
 pub fn serial_line(s: &str) {
-    for b in s.bytes().chain(*b"\r\n") {
-        serial::put(b)
+    for b in s.bytes() {
+        serial::put(b);
+        klog_push(b);
     }
+    serial::put(b'\r');
+    serial::put(b'\n');
+    klog_push(b'\n');
+}
+// App LOG_WRITE output: serial only, never the klog ring and
+// never the GOP, so app text cannot masquerade as kernel log.
+struct SerialOnly;
+impl Write for SerialOnly {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        for c in s.chars() {
+            if c == '\n' {
+                serial::put(b'\r')
+            }
+            serial::put(if c.is_ascii() { c as u8 } else { b'?' });
+        }
+        Ok(())
+    }
+}
+pub fn user_line(args: fmt::Arguments<'_>) {
+    let _ = SerialOnly.write_fmt(args);
 }
 struct Console;
 impl Write for Console {

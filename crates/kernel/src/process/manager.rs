@@ -301,6 +301,9 @@ impl Session<'_> {
                 let pid = self.next;
                 match self.load_driver(arg as usize, pid) {
                     Ok(value) => {
+                        if value == ALREADY_RUNNING {
+                            log!("WARN", "kdm load {}: already running", arg);
+                        }
                         if value == pid {
                             self.next += 1;
                         }

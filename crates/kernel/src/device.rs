@@ -77,7 +77,7 @@ fn valid_name(name: &[u8]) -> bool {
 // The built-in nodes and their parent keep their names, so a
 // driver cannot shadow the input devices or the sink devices.
 fn reserved(name: &str) -> bool {
-    matches!(name, "input" | "null" | "zero") || name.starts_with("input/")
+    matches!(name, "input" | "null" | "zero" | "klog") || name.starts_with("input/")
 }
 pub fn register(name: &[u8], pid: u64, driver: bool) -> Result<Arc<Device>, u64> {
     if pid != INIT_PID && !driver {

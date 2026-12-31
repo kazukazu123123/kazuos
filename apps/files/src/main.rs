@@ -230,10 +230,11 @@ impl Files {
             size_label(size).text()
         );
         self.preview.clear();
-        if kind != FILE_KIND_FILE {
+        if kind != FILE_KIND_FILE && kind != FILE_KIND_DEVICE {
             return;
         }
-        // Preview the first bytes when they look like text. Binary
+        // Preview the first bytes when they look like text, which
+        // covers /dev/klog. Binary
         // files such as the ELFs in /bin only get the info line.
         let path = self.join(&name);
         if let Ok(fd) = file_open(&path) {

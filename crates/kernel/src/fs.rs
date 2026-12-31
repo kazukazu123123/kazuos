@@ -4,7 +4,8 @@
 // directories, and the devices are files in the same namespace: the
 // two input devices open only for the compositor, while /dev/null
 // and /dev/zero are the writable sink and zero source that give
-// FILE_WRITE and FILE_IOCTL a device to act on.
+// FILE_WRITE and FILE_IOCTL a device to act on. /dev/klog is the
+// read-only kernel log ring; app LOG_WRITE text never lands in it.
 use crate::{
     arch::paging::user,
     bsp::Cell,
@@ -113,6 +114,11 @@ enum Kind {
         next: usize,
     },
     Device(Device),
+    // Open /dev/klog: offset is an absolute ring position, so
+    // reads walk the log and later reads pick up newer lines.
+    Klog {
+        offset: u64,
+    },
     // One end of a named IPC channel in the same descriptor
     // table. Only the creator end may receive.
     Ipc {
@@ -235,6 +241,7 @@ impl Files {
                 Some(Kind::File { data, .. }) => (0, FILE_KIND_FILE, data.len() as u64),
                 Some(Kind::Dir { .. }) => (0, FILE_KIND_DIR, 0),
                 Some(Kind::Device(_)) => (0, FILE_KIND_DEVICE, 0),
+                Some(Kind::Klog { .. }) => (0, FILE_KIND_DEVICE, crate::debug::klog_len()),
                 Some(Kind::Driver { .. }) => (0, FILE_KIND_DEVICE, 0),
                 Some(Kind::Registration { .. }) => (0, FILE_KIND_DEVICE, 0),
                 Some(Kind::Ipc { .. }) => (0, FILE_KIND_IPC, 0),
@@ -290,6 +297,10 @@ impl Files {
             Kind::Device(Device::Null)
         } else if path == b"dev/zero" {
             Kind::Device(Device::Zero)
+        } else if path == b"dev/klog" {
+            Kind::Klog {
+                offset: crate::debug::klog_start(),
+            }
         } else if let Some(device) = path.strip_prefix(b"dev/").and_then(device::lookup) {
             let handle = device.open_handle();
             Kind::Driver {
@@ -516,6 +527,22 @@ impl Files {
             Kind::Ipc { .. } => (INVALID, 0, 0),
             Kind::Registration { .. } => (INVALID, 0, 0),
             Kind::Driver { .. } => unreachable!(),
+            Kind::Klog { offset } => {
+                let count = (len as usize).min(64 * 1024);
+                if count == 0 {
+                    return (0, 0, 0);
+                }
+                if !user::writable(buf, count as u64) {
+                    return (INVALID, 0, 0);
+                }
+                let mut chunk = alloc::vec![0; count];
+                let read = crate::debug::klog_read(offset, &mut chunk);
+                if read == 0 || user::write_bytes(buf, &chunk[..read]) {
+                    (read as u64, 0, 0)
+                } else {
+                    (INVALID, 0, 0)
+                }
+            }
             Kind::Device(Device::Null) => (0, 0, 0),
             Kind::Device(Device::Zero) => {
                 let count = (len as usize).min(64 * 1024);
@@ -613,6 +640,7 @@ impl Files {
             Kind::Driver { .. } => unreachable!(),
             // Input devices are read-only; the sink devices discard
             // the bytes after the range is validated readable.
+            Kind::Klog { .. } => (READ_ONLY, 0, 0),
             Kind::Device(Device::Mouse | Device::Keyboard) => (DENIED, 0, 0),
             Kind::Device(Device::Null | Device::Zero) => {
                 let count = len.min(64 * 1024);
@@ -654,6 +682,7 @@ impl Files {
             Kind::File { data, .. } => (0, FILE_KIND_FILE, data.len() as u64),
             Kind::Dir { .. } => (0, FILE_KIND_DIR, 0),
             Kind::Device(_) => (0, FILE_KIND_DEVICE, 0),
+            Kind::Klog { .. } => (0, FILE_KIND_DEVICE, crate::debug::klog_len()),
             Kind::Driver { .. } => (0, FILE_KIND_DEVICE, 0),
             Kind::Registration { .. } => (0, FILE_KIND_DEVICE, 0),
             Kind::Ipc { .. } => (0, FILE_KIND_IPC, 0),
@@ -736,6 +765,7 @@ fn child(dir: &[u8], n: usize) -> Option<(Vec<u8>, u64, u64)> {
             (b"input", FILE_KIND_DIR),
             (b"null", FILE_KIND_DEVICE),
             (b"zero", FILE_KIND_DEVICE),
+            (b"klog", FILE_KIND_DEVICE),
         ],
         b"dev/input" => &[
             (b"mouse", FILE_KIND_DEVICE),

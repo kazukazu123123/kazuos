@@ -76,11 +76,11 @@ fn put_both16(out: &mut [u8], offset: usize, value: u16) {
     put(out, offset + 2, &value.to_be_bytes());
 }
 
-pub fn create(out: &Path, files: &Files) -> Result<()> {
+pub fn create(out: &Path, files: &Files, cmdline: &str) -> Result<()> {
     // The El Torito boot image is the same FAT volume os-image writes, so the
     // loader finds KERNEL.ELF and INITRD.CPIO next to BOOTX64.EFI.
     let esp_path = out.join("kazuos-esp.tmp.img");
-    image::create(&esp_path, files)?;
+    image::create(&esp_path, files, cmdline)?;
     let esp = fs::read(&esp_path)?;
     fs::remove_file(&esp_path)?;
     let loader = fs::read(&files.loader)?;

@@ -4,7 +4,8 @@ pub const PAGE: u64 = 4096;
 pub const BASE: u64 = 0xffff_ffff_8000_0000;
 pub const MAX_IMAGE: u64 = 64 * 1024 * 1024;
 pub const MAGIC: u64 = u64::from_le_bytes(*b"KAZUOS64");
-pub const ABI: u32 = 3;
+pub const ABI: u32 = 4;
+pub const MAX_CMDLINE: usize = 512;
 pub const RGB: u32 = 1;
 pub const BGR: u32 = 2;
 pub const EXEC: u32 = 1;
@@ -64,6 +65,12 @@ pub struct BootInfo {
     pub rsdp: u64,
     // Seconds since firmware midnight or u64::MAX when no valid RTC is available.
     pub clock: u64,
+    // Kernel command line, ASCII, not NUL-terminated. The loader
+    // fills it from CMDLINE.TXT on the boot volume, falling back
+    // to the UEFI LoadOptions. No flags are defined yet; the
+    // kernel stores and logs it for future use.
+    pub cmdline_len: u32,
+    pub cmdline: [u8; MAX_CMDLINE],
     pub segment_count: u32,
     pub region_count: u32,
     pub segments: [Segment; 8],

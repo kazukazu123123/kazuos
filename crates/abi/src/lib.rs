@@ -46,6 +46,9 @@ pub const KEYBOARD: &str = "/dev/input/keyboard";
 pub const MOUSE: &str = "/dev/input/mouse";
 pub const DEV_NULL: &str = "/dev/null";
 pub const DEV_ZERO: &str = "/dev/zero";
+// Kernel log ring buffer, read-only. Kernel log lines only;
+// app LOG_WRITE text goes to serial and never lands here.
+pub const DEV_KLOG: &str = "/dev/klog";
 pub const BAD_FD: u64 = u64::MAX - 4;
 pub const INVALID: u64 = u64::MAX - 5;
 pub const NOT_FOUND: u64 = u64::MAX - 6;

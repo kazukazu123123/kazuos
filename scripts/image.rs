@@ -50,7 +50,7 @@ pub fn initrd_bytes(files: &Files) -> Result<Vec<u8>> {
     Ok(cpio::newc::trailer(archive)?.into_inner())
 }
 
-pub fn create(path: &Path, files: &Files) -> Result<()> {
+pub fn create(path: &Path, files: &Files, cmdline: &str) -> Result<()> {
     let mut disk = File::options()
         .read(true)
         .write(true)
@@ -81,6 +81,12 @@ pub fn create(path: &Path, files: &Files) -> Result<()> {
         io::copy(
             &mut Cursor::new(initrd_bytes(files)?),
             &mut root.create_file("INITRD.CPIO")?,
+        )?;
+        // Kernel command line, read by the loader from the boot
+        // volume. Always written, empty when not specified.
+        io::copy(
+            &mut Cursor::new(cmdline.as_bytes()),
+            &mut root.create_file("CMDLINE.TXT")?,
         )?;
     }
     fs.unmount()?;

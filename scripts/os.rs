@@ -25,6 +25,7 @@ struct Options {
     code: Option<PathBuf>,
     vars: Option<PathBuf>,
     timeout: Option<Duration>,
+    cmdline: String,
 }
 
 fn main() {
@@ -49,6 +50,7 @@ fn execute() -> Result<()> {
         code: None,
         vars: None,
         timeout: None,
+        cmdline: String::new(),
     };
     while let Some(arg) = args.next() {
         let mut value = || {
@@ -68,9 +70,10 @@ fn execute() -> Result<()> {
             "--code" => opt.code = Some(value()?.into()),
             "--vars" => opt.vars = Some(value()?.into()),
             "--timeout" => opt.timeout = Some(Duration::from_secs(value()?.parse()?)),
+            "--cmdline" => opt.cmdline = value()?,
             "--help" => {
                 println!(
-                    "cargo os-{action} [--release] [--memory MiB] [--cpus N] [--headless] [--smoke] [--timeout seconds] [--qemu PATH --code PATH --vars PATH]"
+                    "cargo os-{action} [--release] [--memory MiB] [--cpus N] [--headless] [--smoke] [--timeout seconds] [--cmdline TEXT] [--qemu PATH --code PATH --vars PATH]"
                 );
                 return Ok(());
             }
@@ -94,8 +97,8 @@ fn execute() -> Result<()> {
     let files = build::compile(&root, &opt, None)?;
     match action.as_str() {
         "build" => Ok(()),
-        "image" => image::create(&out.join("kazuos.img"), &files),
-        "iso" => iso::create(&out, &files),
+        "image" => image::create(&out.join("kazuos.img"), &files, &opt.cmdline),
+        "iso" => iso::create(&out, &files, &opt.cmdline),
         "run" => run::launch(&out, &files, &opt, None),
         _ => Err("unknown action".into()),
     }

@@ -29,6 +29,7 @@ use kazuos_boot_protocol::BootInfo;
 pub extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
     hal::serial::init();
     boot::validate(info);
+    boot::set_cmdline(info);
     debug::init(&info.framebuffer);
     log!(
         "INFO",
@@ -38,6 +39,15 @@ pub extern "sysv64" fn _start(info: &'static BootInfo) -> ! {
         info.framebuffer.height,
         info.region_count
     );
+    {
+        let (buf, len) = boot::cmdline();
+        let text = core::str::from_utf8(&buf[..len]).unwrap_or("");
+        log!(
+            "INFO",
+            "cmdline: {}",
+            if text.is_empty() { "(empty)" } else { text }
+        );
+    }
     debug::phase(1);
     arch::identify();
     // One-time BSP installation with interrupts masked.

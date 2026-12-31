@@ -75,7 +75,11 @@ pub fn dispatch(n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64, bool) {
             match crate::arch::paging::user::copy_bytes(a, b, &mut buf) {
                 Some(bytes) => match core::str::from_utf8(bytes) {
                     Ok(text) => {
-                        log!("USER", "pid={} {}", scheduler::pid(), text);
+                        crate::debug::user_line(format_args!(
+                            "[USER] pid={} {}\n",
+                            scheduler::pid(),
+                            text
+                        ));
                         0
                     }
                     Err(_) => INVALID,

@@ -1,5 +1,21 @@
 use kazuos_boot_protocol::*;
 
+// Kernel command line copied out of BootInfo at entry. No flags
+// are defined yet; it is stored and logged so future flags have
+// a mechanism to hang off. Tokens are whitespace-separated.
+static CMDLINE: crate::bsp::Cell<([u8; MAX_CMDLINE], usize)> =
+    crate::bsp::Cell::new(([0; MAX_CMDLINE], 0));
+pub fn set_cmdline(info: &BootInfo) {
+    let len = (info.cmdline_len as usize).min(MAX_CMDLINE);
+    CMDLINE.with(|(buf, stored)| {
+        buf[..len].copy_from_slice(&info.cmdline[..len]);
+        *stored = len;
+    });
+}
+pub fn cmdline() -> ([u8; MAX_CMDLINE], usize) {
+    CMDLINE.with(|(buf, len)| (*buf, *len))
+}
+
 pub fn regions(info: &BootInfo) -> &[Region] {
     &info.regions[..info.region_count as usize]
 }
@@ -53,6 +69,13 @@ pub fn validate(i: &BootInfo) {
         );
     }
     assert!((1..=16 * 1024 * 1024).contains(&i.initramfs.bytes));
+    assert!(
+        (i.cmdline_len as usize) <= MAX_CMDLINE
+            && i.cmdline[..i.cmdline_len as usize]
+                .iter()
+                .all(|b| (0x20..0x7f).contains(b)),
+        "cmdline"
+    );
     let ranges = reserved(i);
     for (idx, &m) in ranges.iter().enumerate() {
         assert!(m.start != 0 && m.bytes != 0 && m.end().is_some_and(|e| e <= 1 << 47));

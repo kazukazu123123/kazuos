@@ -8,7 +8,10 @@ use uefi::{
     fs::FileSystem,
     mem::memory_map::MemoryMap,
     prelude::*,
-    proto::console::gop::{GraphicsOutput, PixelFormat},
+    proto::{
+        console::gop::{GraphicsOutput, PixelFormat},
+        loaded_image::LoadedImage,
+    },
     table::cfg::ConfigTableEntry,
 };
 
@@ -51,6 +54,61 @@ fn framebuffer() -> Framebuffer {
     }
 }
 
+// Kernel command line: CMDLINE.TXT on the boot volume wins, so
+// an image or ISO carries its line with it; otherwise the UEFI
+// LoadOptions (UTF-16) are used. Sanitized to printable ASCII,
+// whitespace collapsed, capped at MAX_CMDLINE. No flags are
+// defined yet; this only delivers the string to the kernel.
+fn cmdline() -> ([u8; MAX_CMDLINE], usize) {
+    let mut out = [0u8; MAX_CMDLINE];
+    let mut len = 0;
+    let mut push = |byte: u8| {
+        let byte = if byte == b'\t' || byte == b'\r' || byte == b'\n' {
+            b' '
+        } else {
+            byte
+        };
+        if !(0x20..0x7f).contains(&byte) {
+            return;
+        }
+        if byte == b' ' && (len == 0 || out[len - 1] == b' ') {
+            return;
+        }
+        if len < MAX_CMDLINE {
+            out[len] = byte;
+            len += 1;
+        }
+    };
+    let from_file = FileSystem::new(
+        boot::get_image_file_system(boot::image_handle()).expect("boot disk missing"),
+    )
+    .read(cstr16!("\\CMDLINE.TXT"))
+    .ok()
+    .filter(|data| data.iter().any(|b| !b" \t\r\n".contains(b)));
+    if let Some(data) = from_file {
+        for &byte in &data {
+            push(byte);
+        }
+    } else if let Ok(image) = boot::open_protocol_exclusive::<LoadedImage>(boot::image_handle())
+        && let Some(options) = image.load_options_as_bytes()
+    {
+        // LoadOptions are usually a NUL-terminated UTF-16 string;
+        // keep the low byte of each unit and stop at the NUL.
+        for pair in options.as_chunks::<2>().0 {
+            if *pair == [0, 0] {
+                break;
+            }
+            if pair[1] == 0 {
+                push(pair[0]);
+            }
+        }
+    }
+    while len > 0 && out[len - 1] == b' ' {
+        len -= 1;
+    }
+    (out, len)
+}
+
 #[entry]
 fn main() -> Status {
     uefi::helpers::init().expect("UEFI init failed");
@@ -65,6 +123,9 @@ fn main() -> Status {
     let info_pages = allocate(size_of::<BootInfo>() as u64);
     // All fields are integer types. The fresh zeroed pages are aligned and large enough.
     let info = unsafe { &mut *(info_pages.start as *mut BootInfo) };
+    let (cmdline, cmdline_len) = cmdline();
+    info.cmdline = cmdline;
+    info.cmdline_len = cmdline_len as u32;
     info.magic = MAGIC;
     info.version = ABI;
     info.size = size_of::<BootInfo>() as u32;

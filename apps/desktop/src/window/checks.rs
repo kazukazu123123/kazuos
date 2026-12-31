@@ -80,6 +80,52 @@ impl Manager {
         assert!((2026..2100).contains(&(date >> 32)), "rtc date {date:#x}");
         assert_eq!(os::file_write(rtc, b"x"), Err(READ_ONLY));
         assert_eq!(os::file_close(rtc), Ok(()));
+        // /dev/klog: kernel log only, per-fd offsets, tailing.
+        // Two opens each read from the start independently, app
+        // LOG_WRITE text never appears, and reading past the end
+        // picks up kernel lines logged after the first drain.
+        let drain = |fd: u64| {
+            let mut text = alloc::vec::Vec::new();
+            let mut buf = [0u8; 1024];
+            loop {
+                let count = os::file_read(fd, &mut buf).unwrap();
+                if count == 0 {
+                    break;
+                }
+                text.extend_from_slice(&buf[..count]);
+            }
+            text
+        };
+        let klog = os::file_open(DEV_KLOG).unwrap();
+        assert_eq!(os::file_info(klog).unwrap().0, FILE_KIND_DEVICE);
+        assert_eq!(os::file_write(klog, b"x"), Err(READ_ONLY));
+        let first = drain(klog);
+        assert!(
+            first.windows(9).any(|w| w == b"cmdline: "),
+            "klog has no cmdline line"
+        );
+        assert!(first.windows(7).any(|w| w == b"[INFO] "));
+        let marker = "klog-marker-must-not-appear";
+        assert_eq!(
+            call(LOG_WRITE, marker.as_ptr() as u64, marker.len() as u64).0,
+            0
+        );
+        assert!(drain(klog).is_empty(), "app LOG_WRITE leaked into klog");
+        let second = os::file_open(DEV_KLOG).unwrap();
+        let again = drain(second);
+        assert!(again.starts_with(&first[..64.min(first.len())]));
+        assert!(!again.windows(marker.len()).any(|w| w == marker.as_bytes()));
+        assert_eq!(os::file_close(second), Ok(()));
+        // A duplicate KDM_LOAD logs a kernel WARN; the
+        // still-open fd tails it without reopening.
+        assert_eq!(call(KDM_LOAD, 0, 0).0, ALREADY_RUNNING);
+        let tail = drain(klog);
+        assert!(
+            tail.windows(19).any(|w| w == b"kdm load 0: already"),
+            "klog tail missed new kernel line"
+        );
+
+        assert_eq!(os::file_close(klog), Ok(()));
         assert_eq!(call(START_SESSION, 0, 0).0, DENIED);
     }
     fn check_label(&self, index: usize, x: usize, y: usize, s: &str, fg: u32, bg: u32) {
