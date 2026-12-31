@@ -52,9 +52,19 @@ pub const STYLE_RESIZABLE: u64 = 1 << 11;
 
 // PAINT carries the current client size so a resized window can
 // redraw at its new dimensions. The kernel grows the surface to
-// fit before the compositor sends the new size.
+// fit before the compositor sends the new size. Bit 40 marks the
+// compositor's 500 ms timer PAINT, as opposed to a resize or other
+// redraw PAINT, so Task Manager can refresh its data only on the
+// timer and merely redraw existing data at a new size otherwise.
+pub const PAINT_TIMER: u64 = 1 << 40;
 pub fn paint(w: i32, h: i32) -> u64 {
     PAINT | ((w as u16 as u64) << 8) | ((h as u16 as u64) << 24)
+}
+pub fn timer_paint(w: i32, h: i32) -> u64 {
+    paint(w, h) | PAINT_TIMER
+}
+pub fn paint_is_timer(event: u64) -> bool {
+    event & 255 == PAINT && event & PAINT_TIMER != 0
 }
 pub fn paint_size(event: u64) -> Option<(i32, i32)> {
     if event & 255 != PAINT {

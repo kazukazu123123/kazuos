@@ -157,6 +157,13 @@ impl Manager {
         let task = shell::button(r, TASKMGR);
         self.click(s, task.0 + 6, task.1 + 6);
         self.start();
+        // A plain PAINT, such as the launch or a resize PAINT, only
+        // redraws existing Task Manager data. Only the flagged
+        // timer PAINT refreshes it, so drive one tick explicitly.
+        assert!(!paint_is_timer(paint(560, 400)));
+        assert!(paint_is_timer(timer_paint(560, 400)));
+        self.tick();
+        self.start();
         let taskmgr_id = self.id_of(TASKMGR);
         assert_eq!(self.focus, Some(taskmgr_id));
         let manager = self.pid_of(taskmgr_id);
@@ -198,6 +205,10 @@ impl Manager {
         assert!(self.win(paint_id).is_none());
         assert_eq!(call(IPC_SEND, paint, STOP).0, NO_PROCESS);
         assert_eq!(self.focus, Some(taskmgr_id));
+        // The close PAINT did not refresh the list. The next timer
+        // tick drops the ended process from the rows.
+        self.tick();
+        self.start();
         self.check_label(taskmgr_id, 320, 133, "taskmgr", 0xe6ebf0, 0x161c26);
         self.event(s, Input::Key(61, true));
         self.start();

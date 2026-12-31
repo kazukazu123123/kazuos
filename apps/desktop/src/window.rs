@@ -143,7 +143,11 @@ impl Window {
         if self.len > 0 && event & 255 == PAINT {
             let last = &mut self.queue[(self.head + self.len - 1) % QUEUE];
             if *last & 255 == PAINT {
-                *last = event;
+                // Coalescing a resize PAINT over a queued timer
+                // PAINT keeps the timer flag, so the refresh the
+                // timer asked for is not lost. The reverse order
+                // carries the flag on the new event already.
+                *last = event | (*last & PAINT_TIMER);
                 return;
             }
         }
@@ -163,6 +167,9 @@ impl Window {
     fn enqueue_paint(&mut self) {
         self.enqueue(paint(self.size.0, self.size.1))
     }
+    fn enqueue_timer_paint(&mut self) {
+        self.enqueue(timer_paint(self.size.0, self.size.1))
+    }
     // The displayed frame covers the whole client area and is
     // fully opaque. Only then may this window occlude windows
     // below it; while a resize is pending the old frame can be
@@ -172,7 +179,10 @@ impl Window {
         self.opaque && self.shown == self.size
     }
     fn queue_has_paint(&self, size: (i32, i32)) -> bool {
-        (0..self.len).any(|i| self.queue[(self.head + i) % QUEUE] == paint(size.0, size.1))
+        // A queued timer PAINT for this size counts too. Its flag
+        // must not make the resize retry enqueue a plain PAINT over
+        // it and drop the pending refresh.
+        (0..self.len).any(|i| paint_size(self.queue[(self.head + i) % QUEUE]) == Some(size))
     }
     // Left, top and bottom frame insets for the current style.
     fn insets(&self) -> (i32, i32, i32) {
@@ -470,7 +480,9 @@ impl Manager {
             .iter_mut()
             .find(|w| w.app == TASKMGR && w.visible)
         {
-            w.enqueue_paint()
+            // The only flagged timer PAINT. Launch, close, raise and
+            // resize send plain PAINTs, which redraw existing data.
+            w.enqueue_timer_paint()
         }
         changed
     }

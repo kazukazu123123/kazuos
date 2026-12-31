@@ -65,8 +65,9 @@ struct Manager {
     dragging: bool,
     end_enabled: bool,
     // Previous tick sample keyed by PID and image, with its monotonic
-    // timestamp. The list refreshes only on the 500 ms timer PAINT,
-    // never on input events, so each refresh is one sampling window.
+    // timestamp. The list refreshes only on the flagged 500 ms timer
+    // PAINT, never on input or resize PAINTs, so each refresh is one
+    // sampling window.
     prev: Vec<(u64, usize, u64)>,
     prev_at: u64,
     shown: Vec<(u64, Option<u32>)>,
@@ -259,10 +260,11 @@ impl Manager {
                 self.selected = None;
             }
         }
-        // Input events only redraw the rows already shown. Process
-        // enumeration and CPU sampling happen solely on the timer
-        // PAINT the desktop sends every 500 ms.
-        if event & 255 == PAINT {
+        // Input and resize events only redraw the data already
+        // shown, at the current size. Process enumeration and CPU
+        // and performance sampling happen solely on the flagged
+        // timer PAINT the desktop sends every 500 ms.
+        if paint_is_timer(event) {
             self.refresh();
         }
         self.scroll = self.scroll.min(self.max_scroll(c));
