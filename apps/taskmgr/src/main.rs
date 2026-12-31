@@ -100,6 +100,7 @@ impl Manager {
                 IDLE_IMAGE => "idle",
                 INIT_IMAGE => "init",
                 DESKTOP_IMAGE => "desktop",
+                RTC_IMAGE => "rtc",
                 _ => APPS[image],
             };
             self.rows.push(Process {

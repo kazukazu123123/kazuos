@@ -31,10 +31,17 @@ pub fn dispatch(n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64, bool) {
             0
         }
         FILE_OPEN | FILE_READ | FILE_WRITE | FILE_IOCTL | FILE_CLOSE | DIR_READ | FILE_INFO
-        | INPUT_NEXT_FD | IPC_CREATE | IPC_OPEN | IPC_SEND | IPC_RECEIVE | IPC_CLOSE => {
+        | INPUT_NEXT_FD | IPC_CREATE | IPC_OPEN | IPC_SEND | IPC_RECEIVE | IPC_CLOSE
+        | KDM_REGISTER_DEVICE | KDM_DEVICE_REQUEST | KDM_DEVICE_REPLY => {
             let (pid, image) = (scheduler::pid(), scheduler::image());
             let (r, x, y) = scheduler::files(|files| files.io(n, a, b, c, pid, image));
-            if n == IPC_SEND && r == 0 {
+            // RDX carries a PID to wake instead of a payload for
+            // a queued IPC message, a queued device request, and
+            // a completed device reply.
+            if (n == IPC_SEND && r == 0)
+                || (matches!(n, FILE_READ | FILE_WRITE | FILE_IOCTL) && r == AGAIN && x != 0)
+                || (n == KDM_DEVICE_REPLY && r == 0)
+            {
                 scheduler::wake_pid(x);
                 return (r, 0, 0, false);
             }

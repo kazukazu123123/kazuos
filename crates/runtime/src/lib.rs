@@ -1,4 +1,5 @@
 #![no_std]
+extern crate alloc;
 #[cfg(feature = "client")]
 pub mod client;
 use kazuos_abi::*;
@@ -27,23 +28,53 @@ pub fn file_open(path: &str) -> Result<u64, u64> {
         error => Err(error),
     }
 }
+// A driver device operation returns AGAIN while the request is
+// in flight; repeating the call polls for the reply. The
+// wrappers wait in WAIT_EVENT between polls, which a completed
+// reply wakes, so the operation blocks for up to five seconds
+// (the kernel completes an unanswered request with AGAIN then).
+// Input devices also return AGAIN when empty, so a caller that
+// polls those uses the raw call instead, as the desktop does.
+fn wait_reply(start: u64) -> bool {
+    let elapsed = call(MONOTONIC_NS, 0, 0).0 - start;
+    if elapsed >= 5_000_000_000 {
+        return false;
+    }
+    call(WAIT_EVENT, (5_000_000_000 - elapsed).min(100_000_000), 0);
+    true
+}
 pub fn file_read(fd: u64, buf: &mut [u8]) -> Result<usize, u64> {
-    match call3(FILE_READ, fd, buf.as_mut_ptr() as u64, buf.len() as u64).0 {
-        n if n <= buf.len() as u64 => Ok(n as usize),
-        error => Err(error),
+    let start = call(MONOTONIC_NS, 0, 0).0;
+    loop {
+        match call3(FILE_READ, fd, buf.as_mut_ptr() as u64, buf.len() as u64).0 {
+            n if n <= buf.len() as u64 => return Ok(n as usize),
+            AGAIN if wait_reply(start) => {}
+            error => return Err(error),
+        }
     }
 }
 pub fn file_write(fd: u64, buf: &[u8]) -> Result<usize, u64> {
-    match call3(FILE_WRITE, fd, buf.as_ptr() as u64, buf.len() as u64).0 {
-        n if n <= buf.len() as u64 => Ok(n as usize),
-        error => Err(error),
+    let start = call(MONOTONIC_NS, 0, 0).0;
+    loop {
+        match call3(FILE_WRITE, fd, buf.as_ptr() as u64, buf.len() as u64).0 {
+            n if n <= buf.len() as u64 => return Ok(n as usize),
+            AGAIN if wait_reply(start) => {}
+            error => return Err(error),
+        }
     }
 }
 // One control request on an fd. IOCTL_INFO returns the kind and
 // size; device classes number their own requests above it.
 pub fn file_ioctl(fd: u64, request: u64, arg: u64) -> Result<(u64, u64), u64> {
-    let (r, x, y) = call3(FILE_IOCTL, fd, request, arg);
-    if r == 0 { Ok((x, y)) } else { Err(r) }
+    let start = call(MONOTONIC_NS, 0, 0).0;
+    loop {
+        let (r, x, y) = call3(FILE_IOCTL, fd, request, arg);
+        match r {
+            0 => return Ok((x, y)),
+            AGAIN if wait_reply(start) => {}
+            error => return Err(error),
+        }
+    }
 }
 pub fn file_close(fd: u64) -> Result<(), u64> {
     match call(FILE_CLOSE, fd, 0).0 {
@@ -104,6 +135,91 @@ pub fn kdm_irq_wait(irq: u64, timeout_ns: u64) -> Result<(), u64> {
                 call(WAIT_EVENT, timeout_ns - elapsed, 0);
             }
             error => return Err(error),
+        }
+    }
+}
+// Register a device node under /dev. The name is relative to
+// /dev and may nest (audio/card0d1p). The returned registration
+// fd serves requests; closing it unregisters the node. Driver
+// images only, else DENIED.
+pub fn kdm_register_device(name: &str) -> Result<u64, u64> {
+    match call(KDM_REGISTER_DEVICE, name.as_ptr() as u64, name.len() as u64).0 {
+        fd if fd < 3 + MAX_FDS as u64 => Ok(fd),
+        error => Err(error),
+    }
+}
+// One forwarded file operation for a driver to serve. data is
+// the write payload, or the ioctl argument as a little-endian
+// u64; arg is the read capacity, write length, or ioctl request.
+pub struct DeviceRequest {
+    pub id: u64,
+    pub handle: u64,
+    pub op: u64,
+    pub arg: u64,
+    pub data: alloc::vec::Vec<u8>,
+}
+// Take the next queued request, or None when the queue is empty.
+// The buffer must hold the largest payload the device accepts.
+pub fn kdm_device_request(fd: u64, buf: &mut [u8]) -> Result<Option<DeviceRequest>, u64> {
+    let (id, packed, arg) = call3(
+        KDM_DEVICE_REQUEST,
+        fd,
+        buf.as_mut_ptr() as u64,
+        buf.len() as u64,
+    );
+    match id {
+        AGAIN => Ok(None),
+        id if id <= u32::MAX as u64 => {
+            let op = packed & 0xff;
+            let len = match op {
+                KDM_OP_WRITE => (arg as usize).min(buf.len()),
+                KDM_OP_IOCTL => 8.min(buf.len()),
+                _ => 0,
+            };
+            Ok(Some(DeviceRequest {
+                id,
+                handle: packed >> 8,
+                op,
+                arg,
+                data: buf[..len].to_vec(),
+            }))
+        }
+        error => Err(error),
+    }
+}
+// Answer a request: result is a byte count or an error code,
+// data is the read payload (for an ioctl, the two return values
+// as little-endian u64s).
+pub fn kdm_device_reply(id: u64, result: u64, data: &[u8]) -> Result<(), u64> {
+    let mut buf = alloc::vec::Vec::with_capacity(8 + data.len());
+    buf.extend_from_slice(&result.to_le_bytes());
+    buf.extend_from_slice(data);
+    match call3(KDM_DEVICE_REPLY, id, buf.as_ptr() as u64, buf.len() as u64).0 {
+        0 => Ok(()),
+        error => Err(error),
+    }
+}
+// Serve a registered device forever: wait for a request, hand
+// it to the handler, and reply with its result and data. Close
+// operations need no reply and are reported to the handler with
+// an ignored result.
+pub fn kdm_serve_device(
+    fd: u64,
+    mut handler: impl FnMut(&DeviceRequest) -> (u64, alloc::vec::Vec<u8>),
+) -> ! {
+    let mut buf = alloc::vec![0; KDM_DEVICE_MAX];
+    loop {
+        match kdm_device_request(fd, &mut buf) {
+            Ok(Some(request)) => {
+                let (result, data) = handler(&request);
+                if request.op != KDM_OP_CLOSE {
+                    let _ = kdm_device_reply(request.id, result, &data);
+                }
+            }
+            Ok(None) => {
+                call(WAIT_EVENT, u64::MAX, 0);
+            }
+            Err(error) => panic!("device request: {error}"),
         }
     }
 }

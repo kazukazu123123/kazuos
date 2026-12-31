@@ -7,6 +7,7 @@ mod debug;
 mod arch;
 mod boot;
 mod bsp;
+mod device;
 mod devices;
 mod fs;
 mod hal;

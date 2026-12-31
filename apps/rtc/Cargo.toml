@@ -1,0 +1,15 @@
+[package]
+name = "rtc"
+build = "../build.rs"
+version.workspace = true
+license.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "rtc"
+test = false
+bench = false
+
+[dependencies]
+kazuos_runtime = { path = "../../crates/runtime" }
+kazuos_abi = { path = "../../crates/abi" }

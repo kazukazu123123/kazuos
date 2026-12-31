@@ -35,12 +35,34 @@ impl Manager {
             assert_eq!(call(SURFACE_INFO, id as u64, 0).0, DENIED);
         }
         assert_eq!(call(APP_LAUNCH, 0, 0).0, INVALID);
-        // Enumeration holds exactly idle, init and the desktop.
-        let mut pids = [0; 4];
+        // Enumeration holds exactly idle, init, the RTC driver
+        // and the desktop.
+        let mut pids = [0; 5];
         for (index, slot) in pids.iter_mut().enumerate() {
             *slot = call(GET_PROCESS_INFO, index as u64, 0).0;
         }
-        assert_eq!(pids, [IDLE_PID, INIT_PID, DESKTOP, NO_PROCESS]);
+        assert_eq!(pids, [IDLE_PID, INIT_PID, RTC_PID, DESKTOP, NO_PROCESS]);
+        // The RTC driver publishes /dev/rtc: an HH:MM:SS line on
+        // read, seconds and date on ioctl, writes refused. The
+        // desktop is not a driver image, so registering a node
+        // of its own is denied.
+        assert_eq!(
+            call(KDM_REGISTER_DEVICE, "mine".as_ptr() as u64, 4).0,
+            DENIED
+        );
+        let rtc = os::file_open(DEV_RTC).unwrap();
+        assert_eq!(os::file_info(rtc).unwrap().0, FILE_KIND_DEVICE);
+        let mut line = [0; 16];
+        let count = os::file_read(rtc, &mut line).unwrap();
+        assert_eq!(count, 9);
+        assert_eq!(line[2], b':');
+        assert_eq!(line[5], b':');
+        assert_eq!(line[8], b'\n');
+        let (seconds, date) = os::file_ioctl(rtc, RTC_IOCTL_TIME, 0).unwrap();
+        assert!(seconds < 86_400, "rtc seconds {seconds}");
+        assert!((2026..2100).contains(&(date >> 32)), "rtc date {date:#x}");
+        assert_eq!(os::file_write(rtc, b"x"), Err(READ_ONLY));
+        assert_eq!(os::file_close(rtc), Ok(()));
         assert_eq!(call(START_SESSION, 0, 0).0, DENIED);
     }
     fn check_label(&self, index: usize, x: usize, y: usize, s: &str, fg: u32, bg: u32) {
@@ -256,7 +278,13 @@ impl Manager {
                 pid > DESKTOP && bytes > surface_pages(sw as u64, sh as u64) * 4096 && ticks > 0
             );
         }
-        for (row, name) in [(0, "idle"), (1, "init"), (2, "desktop"), (6, "paint")] {
+        for (row, name) in [
+            (0, "idle"),
+            (1, "init"),
+            (2, "rtc"),
+            (3, "desktop"),
+            (7, "paint"),
+        ] {
             // Image column x matches COL_IMAGE in the task manager.
             self.check_label(taskmgr_id, 320, 53 + 16 * row, name, 0xe6ebf0, 0x161c26);
         }
@@ -270,8 +298,8 @@ impl Manager {
         );
         let Rect(x, y, _, _) = self.bounds(taskmgr_id);
         let (x, y) = (x + BORDER, y + TITLE);
-        // Protected rows (idle, init, desktop) must be harmless.
-        for row in [0, 1, 2] {
+        // Protected rows (idle, init, rtc, desktop) must be harmless.
+        for row in [0, 1, 2, 3] {
             self.click(s, x + 80, y + 60 + 16 * row);
             self.click(s, x + 460, y + 20);
             self.start();
@@ -281,7 +309,7 @@ impl Manager {
         // Task Manager is not protected: ending its own row closes
         // it through the same STOP and reclaim path, and the
         // singleton can be reacquired by relaunching.
-        self.click(s, x + 80, y + 60 + 16 * 7);
+        self.click(s, x + 80, y + 60 + 16 * 8);
         self.click(s, x + 460, y + 20);
         self.start();
         assert!(self.win(taskmgr_id).is_none());
@@ -300,7 +328,7 @@ impl Manager {
         let Rect(x, y, _, _) = self.bounds(taskmgr_id);
         let (x, y) = (x + BORDER, y + TITLE);
         let paint = self.pid_of(paint_id);
-        self.click(s, x + 80, y + 156);
+        self.click(s, x + 80, y + 172);
         self.click(s, x + 460, y + 20);
         self.start();
         assert!(self.win(paint_id).is_none());
@@ -310,7 +338,7 @@ impl Manager {
         // tick drops the ended process from the rows.
         self.tick();
         self.start();
-        self.check_label(taskmgr_id, 320, 149, "taskmgr", 0xe6ebf0, 0x161c26);
+        self.check_label(taskmgr_id, 320, 165, "taskmgr", 0xe6ebf0, 0x161c26);
         self.event(s, Input::Key(61, true));
         self.start();
         let paint_id = self.id_of(PAINT_APP);

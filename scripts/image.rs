@@ -6,7 +6,11 @@ use std::{
 };
 
 pub fn initrd_bytes(files: &Files) -> Result<Vec<u8>> {
-    let mut apps = vec![("init", &files.init), ("desktop", &files.desktop)];
+    let mut apps = vec![
+        ("init", &files.init),
+        ("desktop", &files.desktop),
+        ("rtc", &files.rtc),
+    ];
     apps.extend(files.clients.iter().map(|(name, path)| (*name, path)));
     let mut archive = Cursor::new(Vec::new());
     for (i, (name, path)) in apps.into_iter().enumerate() {
@@ -33,7 +37,11 @@ pub fn create(path: &Path, files: &Files) -> Result<()> {
         .open(path)?;
     let mut loader = File::open(&files.loader)?;
     let mut kernel = File::open(&files.kernel)?;
-    let mut apps = vec![("init", &files.init), ("desktop", &files.desktop)];
+    let mut apps = vec![
+        ("init", &files.init),
+        ("desktop", &files.desktop),
+        ("rtc", &files.rtc),
+    ];
     apps.extend(files.clients.iter().map(|(name, path)| (*name, path)));
     let mut size = loader.metadata()?.len() + kernel.metadata()?.len();
     for (_, path) in &apps {

@@ -16,6 +16,7 @@ members = [
     "apps/taskmgr",
     "apps/files",
     "apps/launcher",
+    "apps/rtc",
 ]
 
 [workspace.package]

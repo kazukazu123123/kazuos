@@ -52,6 +52,9 @@ pub const NOT_FOUND: u64 = u64::MAX - 6;
 pub const IDLE_PID: u64 = 0;
 pub const INIT_PID: u64 = 1;
 pub const DESKTOP: u64 = 10;
+// The RTC driver process, started by the kernel with the session.
+pub const RTC_PID: u64 = 3;
+pub const DEV_RTC: &str = "/dev/rtc";
 pub const DISPLAY_MODE: u64 = 19;
 pub const DISPLAY_PRESENT: u64 = 20;
 pub const BOOT_CLOCK: u64 = 21;
@@ -92,6 +95,7 @@ pub const LAUNCHER_APP: usize = 5;
 pub const DESKTOP_IMAGE: usize = 6;
 pub const INIT_IMAGE: usize = 7;
 pub const IDLE_IMAGE: usize = 8;
+pub const RTC_IMAGE: usize = 9;
 pub const APP_LAUNCH: u64 = 22;
 pub const APP_TERMINATE: u64 = 23;
 pub const GET_PROCESS_INFO: u64 = 24;
@@ -164,10 +168,56 @@ pub const KDM_IRQ_WAIT: u64 = 35;
 pub const KDM_PORTS: u64 = 0;
 pub const KDM_IRQ: u64 = 1;
 pub const KDM_MMIO: u64 = 2;
-// Images allowed to claim hardware. Init is the bootstrap driver
-// until catalog driver modules exist; a driver added to the
-// catalog is listed here, and ordinary apps never are.
-pub const KDM_DRIVER_IMAGES: &[usize] = &[INIT_IMAGE];
+// Device registration: a driver publishes a node under /dev and
+// the kernel forwards file operations on it to the driver.
+// KDM_REGISTER_DEVICE takes RDI=name start, RSI=length. The name
+// is relative to /dev, 1 to 48 bytes of [a-z0-9_-] components
+// separated by single slashes (audio/card0d1p is the shape a
+// future audio node takes); the built-in input, null and zero
+// names are reserved. It returns a registration fd in the shared
+// descriptor table; closing it, or the driver exiting, removes
+// the node and completes pending requests with NOT_FOUND. The
+// node appears in DIR_READ listings of /dev (and of any implied
+// parent directory) and FILE_INFO reports it as a device.
+// FILE_OPEN on the node gives an ordinary fd. FILE_READ,
+// FILE_WRITE and FILE_IOCTL (except the kernel-answered
+// IOCTL_INFO) submit one request per fd and return AGAIN while
+// it is in flight; repeating the same call polls for the reply,
+// so the runtime wrappers wait in WAIT_EVENT and retry, which
+// makes the operations blocking for callers. Payloads are at
+// most KDM_DEVICE_MAX bytes per request. A request the driver
+// does not answer within five seconds completes with AGAIN.
+// KDM_DEVICE_REQUEST takes RDI=registration fd, RSI=buffer,
+// RDX=buffer length. It returns the request ID, with the
+// operation in the low byte of RDX and the per-open handle above
+// it, and the argument in RCX: the read capacity, the write
+// length, or the ioctl request. The buffer receives the write
+// payload, or the ioctl argument as a little-endian u64. An
+// empty queue returns AGAIN; the driver waits in WAIT_EVENT,
+// which a queued request wakes. KDM_DEVICE_REPLY takes
+// RDI=request ID, RSI=buffer, RDX=length. The first eight bytes
+// of the buffer are the result (a byte count, or an error code)
+// and the rest is read data; for an ioctl the data is the two
+// return values, RDX then RCX, as little-endian u64s. A close
+// operation needs no reply. Only the registering process may
+// take requests or reply, and only driver images may register.
+pub const KDM_REGISTER_DEVICE: u64 = 36;
+pub const KDM_DEVICE_REQUEST: u64 = 37;
+pub const KDM_DEVICE_REPLY: u64 = 38;
+pub const KDM_DEVICE_NAME_MAX: usize = 48;
+pub const KDM_DEVICE_MAX: usize = 4096;
+pub const KDM_OP_READ: u64 = 1;
+pub const KDM_OP_WRITE: u64 = 2;
+pub const KDM_OP_IOCTL: u64 = 3;
+pub const KDM_OP_CLOSE: u64 = 4;
+// RTC device ioctl: RDX is seconds since midnight and RCX is
+// the date packed as year << 32 | month << 16 | day. Reading
+// /dev/rtc returns an HH:MM:SS line instead.
+pub const RTC_IOCTL_TIME: u64 = 1;
+// Images allowed to claim hardware and register devices. Init is
+// the bootstrap driver, rtc is the first catalog driver, and
+// ordinary apps never are listed.
+pub const KDM_DRIVER_IMAGES: &[usize] = &[INIT_IMAGE, RTC_IMAGE];
 // MMIO claims map here, above the dynamic heap region.
 pub const KDM_MMIO_BASE: u64 = HEAP_END;
 pub const KDM_MMIO_END: u64 = KDM_MMIO_BASE + (64 << 20);

@@ -22,6 +22,8 @@ impl Process {
         // This object retains all pages until the task has left its CR3.
         let image = if pid == DESKTOP {
             DESKTOP_IMAGE
+        } else if pid == kazuos_abi::RTC_PID {
+            kazuos_abi::RTC_IMAGE
         } else {
             INIT_IMAGE
         };

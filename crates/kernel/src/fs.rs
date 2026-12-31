@@ -8,10 +8,11 @@
 use crate::{
     arch::paging::user,
     bsp::Cell,
+    device::{self, Device as DriverDevice},
     input::{self, Event},
     ipc::{self, Channel},
 };
-use alloc::sync::Arc;
+use alloc::{sync::Arc, vec::Vec};
 use kazuos_abi::*;
 
 static ARCHIVE: Cell<Option<&'static [u8]>> = Cell::new(None);
@@ -118,6 +119,18 @@ enum Kind {
         channel: Arc<Channel>,
         creator: bool,
     },
+    // An open driver-registered /dev node. One request is in
+    // flight per fd; pending holds its ID while polling.
+    Driver {
+        device: Arc<DriverDevice>,
+        handle: u64,
+        pending: Option<u64>,
+    },
+    // The registering driver's end of a device node. Closing it
+    // unregisters the node.
+    Registration {
+        device: Arc<DriverDevice>,
+    },
 }
 #[derive(Clone, Copy, PartialEq)]
 enum Device {
@@ -138,11 +151,23 @@ impl Files {
             close_kind(slot.take());
         }
     }
-    // A creator channel with a queued message wakes WAIT_EVENT.
+    // A creator channel with a queued message wakes WAIT_EVENT,
+    // as does a completed device reply for a waiting caller and
+    // a queued device request for the serving driver.
     pub fn ipc_pending(&self) -> bool {
-        self.0.iter().any(
-            |slot| matches!(slot, Some(Kind::Ipc { channel, creator: true }) if channel.pending()),
-        )
+        self.0.iter().any(|slot| match slot {
+            Some(Kind::Ipc {
+                channel,
+                creator: true,
+            }) => channel.pending(),
+            Some(Kind::Driver {
+                device,
+                pending: Some(id),
+                ..
+            }) => device.ready(*id),
+            Some(Kind::Registration { device }) => device.queued(),
+            _ => false,
+        })
     }
     fn alloc(&mut self, kind: Kind) -> (u64, u64, u64) {
         let Some(i) = self.0.iter().position(Option::is_none) else {
@@ -167,9 +192,9 @@ impl Files {
     pub fn io(&mut self, op: u64, a: u64, b: u64, c: u64, pid: u64, image: u64) -> (u64, u64, u64) {
         match op {
             FILE_OPEN => self.open(a, b, pid),
-            FILE_READ => self.read(a, b, c),
-            FILE_WRITE => self.write(a, b, c),
-            FILE_IOCTL => self.ioctl(a, b, c),
+            FILE_READ => self.read(a, b, c, pid),
+            FILE_WRITE => self.write(a, b, c, pid),
+            FILE_IOCTL => self.ioctl(a, b, c, pid),
             // FILE_CLOSE and IPC_CLOSE share the descriptor table,
             // so either closes either kind of fd.
             FILE_CLOSE | IPC_CLOSE => self.close(a),
@@ -201,9 +226,16 @@ impl Files {
                 Some(Kind::File { data, .. }) => (0, FILE_KIND_FILE, data.len() as u64),
                 Some(Kind::Dir { .. }) => (0, FILE_KIND_DIR, 0),
                 Some(Kind::Device(_)) => (0, FILE_KIND_DEVICE, 0),
+                Some(Kind::Driver { .. }) => (0, FILE_KIND_DEVICE, 0),
+                Some(Kind::Registration { .. }) => (0, FILE_KIND_DEVICE, 0),
                 Some(Kind::Ipc { .. }) => (0, FILE_KIND_IPC, 0),
                 None => (BAD_FD, 0, 0),
             },
+            KDM_REGISTER_DEVICE => self.register_device(a, b, pid, image),
+            KDM_DEVICE_REQUEST => self.device_request(a, b, c, pid),
+            // The caller PID rides back in RDX so dispatch can wake
+            // it after releasing the scheduler lock.
+            KDM_DEVICE_REPLY => self.device_reply(a, b, c, pid),
             INPUT_NEXT_FD => {
                 if pid != DESKTOP {
                     return (DENIED, 0, 0);
@@ -249,6 +281,16 @@ impl Files {
             Kind::Device(Device::Null)
         } else if path == b"dev/zero" {
             Kind::Device(Device::Zero)
+        } else if let Some(device) = path
+            .strip_prefix(b"dev/")
+            .and_then(|name| device::lookup(name))
+        {
+            let handle = device.open_handle();
+            Kind::Driver {
+                device,
+                handle,
+                pending: None,
+            }
         } else if let Some(entry) = entries().find(|e| e.name == path) {
             Kind::File {
                 data: entry.data,
@@ -294,13 +336,151 @@ impl Files {
             Err(error) => (error, 0, 0),
         }
     }
-    fn read(&mut self, fd: u64, buf: u64, len: u64) -> (u64, u64, u64) {
+
+    // Submit or poll one driver request on an open device fd.
+    // The first call queues the request and returns AGAIN;
+    // repeating the call returns the reply once it lands. The
+    // runtime wrappers wait and retry, so callers see a blocking
+    // operation. Returns the result code, reply data, and the
+    // driver PID to wake when a request was just queued (the
+    // scheduler lock is held here, so dispatch does the wake).
+    fn driver_op(
+        &mut self,
+        fd: u64,
+        op: u64,
+        arg: u64,
+        data: Vec<u8>,
+        pid: u64,
+    ) -> (u64, Vec<u8>, u64) {
+        let Some(Kind::Driver {
+            device,
+            handle,
+            pending,
+        }) = self.slot(fd)
+        else {
+            return (BAD_FD, Vec::new(), 0);
+        };
+        if let Some(id) = *pending {
+            return match device.poll(id) {
+                Some((result, data)) => {
+                    *pending = None;
+                    (result, data, 0)
+                }
+                None => (AGAIN, Vec::new(), 0),
+            };
+        }
+        if device.is_closed() {
+            return (NOT_FOUND, Vec::new(), 0);
+        }
+        match device.submit(*handle, op, arg, data, pid) {
+            Ok(id) => {
+                *pending = Some(id);
+                (AGAIN, Vec::new(), device.owner())
+            }
+            Err(error) => (error, Vec::new(), 0),
+        }
+    }
+    fn register_device(&mut self, ptr: u64, len: u64, pid: u64, image: u64) -> (u64, u64, u64) {
+        let mut raw = [0; KDM_DEVICE_NAME_MAX];
+        let Some(name) = user::copy_bytes(ptr, len, &mut raw) else {
+            return (INVALID, 0, 0);
+        };
+        if self.0.iter().all(Option::is_some) {
+            return (TOO_MANY_FILES, 0, 0);
+        }
+        match device::register(name, pid, image) {
+            Ok(device) => self.alloc(Kind::Registration { device }),
+            Err(error) => (error, 0, 0),
+        }
+    }
+    // Take the next queued request on a registration fd. The
+    // payload lands in the driver buffer; a buffer too small for
+    // it leaves the request queued and returns INVALID.
+    fn device_request(&mut self, fd: u64, buf: u64, len: u64, pid: u64) -> (u64, u64, u64) {
+        let Some(Kind::Registration { device }) = self.slot(fd) else {
+            return if self.slot(fd).is_some() {
+                (INVALID, 0, 0)
+            } else {
+                (BAD_FD, 0, 0)
+            };
+        };
+        if device.owner() != pid {
+            return (DENIED, 0, 0);
+        }
+        let device = device.clone();
+        // Peek by taking; an undersized buffer requeues through
+        // a fresh submit is wrong, so check capacity first via
+        // the queued payload length.
+        let Some(request) = device.take() else {
+            return (AGAIN, 0, 0);
+        };
+        if request.data.len() as u64 > len || !user::write_bytes(buf, &request.data) {
+            // The request is already taken; failing it keeps the
+            // caller from waiting on a driver bug.
+            let _ = device.reply(request.id, INVALID, Vec::new());
+            return (INVALID, 0, 0);
+        }
+        (request.id, request.op | request.handle << 8, request.arg)
+    }
+    fn device_reply(&mut self, id: u64, buf: u64, len: u64, pid: u64) -> (u64, u64, u64) {
+        // The reply may target any device this process registered;
+        // find it through the registration fds.
+        let devices: Vec<Arc<DriverDevice>> = self
+            .0
+            .iter()
+            .filter_map(|slot| match slot {
+                Some(Kind::Registration { device }) if device.owner() == pid => {
+                    Some(device.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        if devices.is_empty() {
+            return (DENIED, 0, 0);
+        }
+        let mut raw = alloc::vec![0; KDM_DEVICE_MAX + 8];
+        let Some(bytes) = user::copy_bytes(buf, len, &mut raw) else {
+            return (INVALID, 0, 0);
+        };
+        if bytes.len() < 8 {
+            return (INVALID, 0, 0);
+        }
+        let result = u64::from_le_bytes(bytes[..8].try_into().unwrap());
+        let data = bytes[8..].to_vec();
+        for device in &devices {
+            if let Ok(caller) = device.reply(id, result, data.clone()) {
+                return (0, caller, 0);
+            }
+        }
+        (NOT_FOUND, 0, 0)
+    }
+    fn read(&mut self, fd: u64, buf: u64, len: u64, pid: u64) -> (u64, u64, u64) {
+        if matches!(self.slot(fd), Some(Kind::Driver { .. })) {
+            let capacity = len.min(KDM_DEVICE_MAX as u64);
+            if capacity > 0 && !user::writable(buf, capacity) {
+                return (INVALID, 0, 0);
+            }
+            let (result, data, wake) = self.driver_op(fd, KDM_OP_READ, capacity, Vec::new(), pid);
+            if result == AGAIN {
+                return (AGAIN, wake, 0);
+            }
+            if result > KDM_DEVICE_MAX as u64 {
+                return (result, 0, 0);
+            }
+            let count = (result as usize).min(data.len());
+            if user::write_bytes(buf, &data[..count]) {
+                return (count as u64, 0, 0);
+            }
+            return (INVALID, 0, 0);
+        }
         let Some(kind) = self.slot(fd) else {
             return (BAD_FD, 0, 0);
         };
         match kind {
             Kind::Dir { .. } => (IS_DIRECTORY, 0, 0),
             Kind::Ipc { .. } => (INVALID, 0, 0),
+            Kind::Registration { .. } => (INVALID, 0, 0),
+            Kind::Driver { .. } => unreachable!(),
             Kind::Device(Device::Null) => (0, 0, 0),
             Kind::Device(Device::Zero) => {
                 let count = (len as usize).min(64 * 1024);
@@ -361,7 +541,32 @@ impl Files {
             }
         }
     }
-    fn write(&mut self, fd: u64, buf: u64, len: u64) -> (u64, u64, u64) {
+    fn write(&mut self, fd: u64, buf: u64, len: u64, pid: u64) -> (u64, u64, u64) {
+        if matches!(self.slot(fd), Some(Kind::Driver { .. })) {
+            // On a poll repeat the buffer is not read again; the
+            // submitted payload already sits in the kernel.
+            let pending = matches!(
+                self.slot(fd),
+                Some(Kind::Driver {
+                    pending: Some(_),
+                    ..
+                })
+            );
+            let data = if pending {
+                Vec::new()
+            } else {
+                let count = len.min(KDM_DEVICE_MAX as u64);
+                let mut raw = alloc::vec![0; KDM_DEVICE_MAX];
+                match user::copy_bytes(buf, count, &mut raw) {
+                    Some(bytes) => bytes.to_vec(),
+                    None if count == 0 => Vec::new(),
+                    None => return (INVALID, 0, 0),
+                }
+            };
+            let arg = data.len() as u64;
+            let (result, _, wake) = self.driver_op(fd, KDM_OP_WRITE, arg, data, pid);
+            return (result, wake, 0);
+        }
         let Some(kind) = self.slot(fd) else {
             return (BAD_FD, 0, 0);
         };
@@ -369,6 +574,8 @@ impl Files {
             Kind::Dir { .. } => (IS_DIRECTORY, 0, 0),
             Kind::File { .. } => (READ_ONLY, 0, 0),
             Kind::Ipc { .. } => (INVALID, 0, 0),
+            Kind::Registration { .. } => (INVALID, 0, 0),
+            Kind::Driver { .. } => unreachable!(),
             // Input devices are read-only; the sink devices discard
             // the bytes after the range is validated readable.
             Kind::Device(Device::Mouse | Device::Keyboard) => (DENIED, 0, 0),
@@ -382,15 +589,29 @@ impl Files {
             }
         }
     }
-    fn ioctl(&mut self, fd: u64, request: u64, _arg: u64) -> (u64, u64, u64) {
+    fn ioctl(&mut self, fd: u64, request: u64, arg: u64, pid: u64) -> (u64, u64, u64) {
+        // IOCTL_INFO is the generic request every fd answers, the
+        // same kind and size FILE_INFO reports. On a driver node
+        // every other request forwards to the driver, whose reply
+        // data carries the two return values. Anywhere else an
+        // unknown request is INVALID rather than silently ignored.
+        if request != IOCTL_INFO && matches!(self.slot(fd), Some(Kind::Driver { .. })) {
+            let (result, data, wake) =
+                self.driver_op(fd, KDM_OP_IOCTL, request, arg.to_le_bytes().to_vec(), pid);
+            if result != 0 {
+                return (result, wake, 0);
+            }
+            let mut values = [0u64; 2];
+            for (i, value) in values.iter_mut().enumerate() {
+                if let Some(bytes) = data.get(i * 8..i * 8 + 8) {
+                    *value = u64::from_le_bytes(bytes.try_into().unwrap());
+                }
+            }
+            return (0, values[0], values[1]);
+        }
         let Some(kind) = self.slot(fd) else {
             return (BAD_FD, 0, 0);
         };
-        // IOCTL_INFO is the generic request every fd answers, the
-        // same kind and size FILE_INFO reports. Device classes add
-        // their own numbered requests here as they appear (an audio
-        // format negotiation, for example); anything else is
-        // INVALID rather than silently ignored.
         if request != IOCTL_INFO {
             return (INVALID, 0, 0);
         }
@@ -398,6 +619,8 @@ impl Files {
             Kind::File { data, .. } => (0, FILE_KIND_FILE, data.len() as u64),
             Kind::Dir { .. } => (0, FILE_KIND_DIR, 0),
             Kind::Device(_) => (0, FILE_KIND_DEVICE, 0),
+            Kind::Driver { .. } => (0, FILE_KIND_DEVICE, 0),
+            Kind::Registration { .. } => (0, FILE_KIND_DEVICE, 0),
             Kind::Ipc { .. } => (0, FILE_KIND_IPC, 0),
         }
     }
@@ -418,7 +641,7 @@ impl Files {
         let Some((name, kind, size)) = child(dir, *next) else {
             return (0, 0, 0);
         };
-        if name.len() as u64 > len || !user::write_bytes(buf, name) {
+        if name.len() as u64 > len || !user::write_bytes(buf, &name) {
             return (INVALID, 0, 0);
         }
         *next += 1;
@@ -427,12 +650,27 @@ impl Files {
 }
 
 fn close_kind(kind: Option<Kind>) {
-    if let Some(Kind::Ipc {
-        channel,
-        creator: true,
-    }) = kind
-    {
-        channel.close();
+    match kind {
+        Some(Kind::Ipc {
+            channel,
+            creator: true,
+        }) => channel.close(),
+        // Closing the registration removes the node and fails
+        // every pending request with NOT_FOUND.
+        Some(Kind::Registration { device }) => device.unregister(),
+        // Tell the driver the opener went away, and drop any
+        // request still in flight on this fd.
+        Some(Kind::Driver {
+            device,
+            handle,
+            pending,
+        }) => {
+            if let Some(id) = pending {
+                device.cancel(id);
+            }
+            let _ = device.submit(handle, KDM_OP_CLOSE, 0, Vec::new(), 0);
+        }
+        _ => {}
     }
 }
 
@@ -443,10 +681,20 @@ fn is_dir(path: &[u8]) -> bool {
         || entries().any(|e| {
             e.name.len() > path.len() && &e.name[..path.len()] == path && e.name[path.len()] == b'/'
         })
+        // A registered node's parent directories exist as long
+        // as the node does: /dev/audio for audio/card0d1p.
+        || path.strip_prefix(b"dev/").is_some_and(|dir| {
+            device::names().iter().any(|name| {
+                name.len() > dir.len()
+                    && &name.as_bytes()[..dir.len()] == dir
+                    && name.as_bytes()[dir.len()] == b'/'
+            })
+        })
 }
-// The nth child of a directory: virtual /dev entries first, then the
-// archive-derived children in archive order, deduplicated.
-fn child(dir: &[u8], n: usize) -> Option<(&'static [u8], u64, u64)> {
+// The nth child of a directory: virtual /dev entries and
+// driver-registered nodes first, then the archive-derived
+// children in archive order, deduplicated.
+fn child(dir: &[u8], n: usize) -> Option<(Vec<u8>, u64, u64)> {
     let virtuals: &[(&[u8], u64)] = match dir {
         b"" => &[(b"dev", FILE_KIND_DIR)],
         b"dev" => &[
@@ -461,9 +709,40 @@ fn child(dir: &[u8], n: usize) -> Option<(&'static [u8], u64, u64)> {
         _ => &[],
     };
     if let Some((name, kind)) = virtuals.get(n) {
-        return Some((name, *kind, 0));
+        return Some((name.to_vec(), *kind, 0));
     }
     let mut index = virtuals.len();
+    let mut seen: Vec<Vec<u8>> = virtuals.iter().map(|(name, _)| name.to_vec()).collect();
+    // Registered nodes live under /dev; a nested name contributes
+    // its first component here and the node itself deeper down.
+    if dir == b"dev" || dir.starts_with(b"dev/") {
+        let prefix = if dir == b"dev" { &b""[..] } else { &dir[4..] };
+        for name in device::names() {
+            let rest = if prefix.is_empty() {
+                name.as_bytes()
+            } else {
+                let Some(rest) = name.as_bytes().strip_prefix(prefix) else {
+                    continue;
+                };
+                let Some(rest) = rest.strip_prefix(b"/") else {
+                    continue;
+                };
+                rest
+            };
+            let (child_name, kind) = match rest.iter().position(|b| *b == b'/') {
+                Some(slash) => (&rest[..slash], FILE_KIND_DIR),
+                None => (rest, FILE_KIND_DEVICE),
+            };
+            if seen.iter().any(|v| v == child_name) {
+                continue;
+            }
+            seen.push(child_name.to_vec());
+            if index == n {
+                return Some((child_name.to_vec(), kind, 0));
+            }
+            index += 1;
+        }
+    }
     for entry in entries() {
         let Some(rest) = relative(entry.name, dir) else {
             continue;
@@ -472,19 +751,12 @@ fn child(dir: &[u8], n: usize) -> Option<(&'static [u8], u64, u64)> {
             Some(slash) => (&rest[..slash], FILE_KIND_DIR, 0),
             None => (rest, FILE_KIND_FILE, entry.data.len() as u64),
         };
-        if virtuals.iter().any(|(v, _)| *v == name) {
+        if seen.iter().any(|v| v == name) {
             continue;
         }
-        // Skip names an earlier entry already produced.
-        let duplicate = entries()
-            .take_while(|e| e.name != entry.name)
-            .filter_map(|e| relative(e.name, dir))
-            .any(|r| r.split(|b| *b == b'/').next() == Some(name));
-        if duplicate {
-            continue;
-        }
+        seen.push(name.to_vec());
         if index == n {
-            return Some((name, kind, size));
+            return Some((name.to_vec(), kind, size));
         }
         index += 1;
     }

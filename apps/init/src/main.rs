@@ -5,9 +5,10 @@ use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use kazuos_abi::*;
 
 use kazuos_runtime::{
-    call, dir_read, exit, file_close, file_info, file_ioctl, file_open, file_read, file_write,
-    ipc_close, ipc_create, ipc_open, ipc_receive, ipc_send, kdm_claim, kdm_port_read,
-    kdm_port_write, kdm_release,
+    call, call3, dir_read, exit, file_close, file_info, file_ioctl, file_open, file_read,
+    file_write, ipc_close, ipc_create, ipc_open, ipc_receive, ipc_send, kdm_claim,
+    kdm_device_reply, kdm_device_request, kdm_port_read, kdm_port_write, kdm_register_device,
+    kdm_release,
 };
 
 static PRIVATE: AtomicU64 = AtomicU64::new(0);
@@ -59,6 +60,7 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
         b"taskmgr",
         b"files",
         b"launcher",
+        b"rtc",
     ] {
         assert!(bin.contains(&app), "missing /bin entry");
     }
@@ -124,6 +126,54 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
         kdm_release(KDM_PORTS, 0x70, 2).unwrap();
         assert_eq!(kdm_port_read(0x71, 1), Err(DENIED));
         assert_eq!(kdm_release(KDM_PORTS, 0x70, 2), Err(NOT_FOUND));
+    }
+    if id == 1 {
+        // Device registration: publish a nested node, serve one
+        // read and one ioctl by hand, then unregister. The node
+        // lists under /dev and its implied parent directory.
+        assert_eq!(kdm_register_device("input/mouse"), Err(DENIED));
+        assert_eq!(kdm_register_device("Bad Name"), Err(INVALID));
+        assert_eq!(kdm_register_device("../etc"), Err(INVALID));
+        let reg = kdm_register_device("audio/selftest").unwrap();
+        assert_eq!(kdm_register_device("audio/selftest"), Err(ALREADY_EXISTS));
+        let count = list("/dev", &mut names, &mut lens);
+        let dev: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
+        assert!(dev.contains(&b"audio".as_slice()));
+        let count = list("/dev/audio", &mut names, &mut lens);
+        let audio: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
+        assert!(audio.contains(&b"selftest".as_slice()));
+        let fd = file_open("/dev/audio/selftest").unwrap();
+        assert_eq!(file_info(fd).unwrap().0, FILE_KIND_DEVICE);
+        assert_eq!(file_ioctl(fd, IOCTL_INFO, 0).unwrap().0, FILE_KIND_DEVICE);
+        // Submit a read without the blocking wrapper: AGAIN
+        // while in flight, then the reply on the repeat call.
+        let mut buf = [0; 16];
+        assert_eq!(
+            call3(FILE_READ, fd, buf.as_mut_ptr() as u64, buf.len() as u64).0,
+            AGAIN
+        );
+        let mut payload = [0; 64];
+        let request = kdm_device_request(reg, &mut payload).unwrap().unwrap();
+        assert_eq!(request.op, KDM_OP_READ);
+        assert_eq!(request.arg, 16);
+        assert_eq!(kdm_device_reply(request.id, 5, b"hello"), Ok(()));
+        assert_eq!(file_read(fd, &mut buf), Ok(5));
+        assert_eq!(&buf[..5], b"hello");
+        // A write forwards its payload to the driver.
+        assert_eq!(call3(FILE_WRITE, fd, b"ping".as_ptr() as u64, 4).0, AGAIN);
+        let request = kdm_device_request(reg, &mut payload).unwrap().unwrap();
+        assert_eq!(request.op, KDM_OP_WRITE);
+        assert_eq!(request.data, b"ping");
+        assert_eq!(kdm_device_reply(request.id, 4, b""), Ok(()));
+        assert_eq!(file_write(fd, b"ping"), Ok(4));
+        // Closing the fd queues a close operation for the driver.
+        assert_eq!(file_close(fd), Ok(()));
+        let request = kdm_device_request(reg, &mut payload).unwrap().unwrap();
+        assert_eq!(request.op, KDM_OP_CLOSE);
+        // Unregistering removes the node.
+        assert_eq!(file_close(reg), Ok(()));
+        assert_eq!(file_open("/dev/audio/selftest"), Err(NOT_FOUND));
+        assert_eq!(file_open("/dev/audio"), Err(NOT_FOUND));
     }
     assert_eq!(file_open("/nope"), Err(NOT_FOUND));
     assert_eq!(file_open("/../etc"), Err(INVALID));

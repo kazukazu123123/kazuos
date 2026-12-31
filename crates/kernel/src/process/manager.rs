@@ -233,6 +233,21 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     // The desktop owns the framebuffer from here; kernel logs stay on
     // serial until the session ends. The panic screen still draws.
     crate::debug::set_session(true);
+    // The RTC driver runs for the whole session and publishes
+    // /dev/rtc. It is a headless catalog driver, not a window.
+    let rtc_elf = binary(info, "bin/rtc");
+    let rtc_image = Image::parse_at(rtc_elf, BASE, END - BASE - STACK - PAGE).expect("invalid rtc");
+    let rtc_space = load(kernel, frames, &rtc_image, rtc_elf).expect("load rtc");
+    let rtc = interrupts::without_interrupts(|| {
+        let p = Process::start(rtc_space, rtc_image.entry, kazuos_abi::RTC_PID);
+        scheduler::describe(
+            &p.thread,
+            None,
+            kazuos_abi::RTC_IMAGE,
+            p.space.owned_bytes(),
+        );
+        p
+    });
     let desktop = interrupts::without_interrupts(|| {
         let p = Process::start(space, image.entry, DESKTOP);
         scheduler::describe(&p.thread, None, DESKTOP_IMAGE, p.space.owned_bytes());
@@ -276,6 +291,11 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         child.stop(&mut session.desktop.space, session.frames, id)
     }
     let code = session.desktop.wait(session.frames);
+    // The driver serves until the session ends, then it is
+    // stopped and reaped like any other process. Closing its
+    // descriptors unregisters /dev/rtc and releases its claim.
+    scheduler::stop_thread(&rtc.thread);
+    let _ = rtc.wait(session.frames);
     crate::debug::set_session(false);
     assert_eq!(code, 0, "desktop failed");
     // Kernel stacks and their page tables stay mapped for every thread

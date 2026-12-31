@@ -199,6 +199,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtc"
+version = "0.1.0"
+dependencies = [
+ "kazuos_abi",
+ "kazuos_runtime",
+]
+
+[[package]]
 name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -12,6 +12,7 @@ pub struct Files {
     pub init: PathBuf,
     pub desktop: PathBuf,
     pub clients: Vec<(&'static str, PathBuf)>,
+    pub rtc: PathBuf,
 }
 
 pub fn compile(root: &Path, opt: &Options, feature: Option<&str>) -> Result<Files> {
@@ -33,6 +34,7 @@ pub fn compile(root: &Path, opt: &Options, feature: Option<&str>) -> Result<File
             for app in APPS {
                 cargo.args(["-p", app]);
             }
+            cargo.args(["-p", "rtc"]);
             cargo
                 .env("CARGO_PROFILE_DEV_OPT_LEVEL", "2")
                 .env("CARGO_PROFILE_DEV_DEBUG", "0");
@@ -69,6 +71,7 @@ pub fn compile(root: &Path, opt: &Options, feature: Option<&str>) -> Result<File
         init: build("init", "x86_64-unknown-none", None)?.join("init"),
         desktop: ui.join("desktop"),
         clients: APPS.map(|name| (name, ui.join(name))).into(),
+        rtc: ui.join("rtc"),
         kernel: build("kernel", "x86_64-unknown-none", feature)?.join("kernel"),
     })
 }

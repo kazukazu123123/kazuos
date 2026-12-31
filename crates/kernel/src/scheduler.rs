@@ -307,6 +307,19 @@ pub fn stop_client(thread: &Thread) {
     })
 }
 
+// Force-stop a headless process (a driver) that owns no window
+// slot. Its descriptors close and claims release at join.
+pub fn stop_thread(thread: &Thread) {
+    RUN.with(|s| {
+        assert_ne!(thread.0, s.current);
+        let t = &mut s.slots[thread.0];
+        if t.state != State::Done {
+            t.state = State::Done;
+            t.files.clear();
+        }
+    })
+}
+
 pub fn files<R>(f: impl FnOnce(&mut crate::fs::Files) -> R) -> R {
     RUN.with(|s| f(&mut s.slots[s.current].files))
 }
