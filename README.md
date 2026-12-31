@@ -20,14 +20,14 @@ Boot is complete when the initialization log gives way to the grid-pattern wallp
 | KazuOS on the taskbar, or the left Windows key | Bring the launcher to the front |
 | F1 / F2 / F3 | Open Notes / Calculator / Paint, each as a new process |
 | F4 / Ctrl + Shift + Esc | Open Task Manager, or restore and raise it if it is already running |
-| Drag a title bar | Move the window. Close an app with the red x at the right end |
+| Drag a title bar | Move the window. The titlebar buttons minimize, maximize or restore, and close (red x) |
 | App name on the taskbar | Minimize if it is in front, otherwise show or restore it |
 | Alt + Tab / Alt + F4 | Switch between visible apps / close the current app. Use the mouse if the host captures these keys |
 | ^ / v on the taskbar (narrow screens only) | Switch to the previous / next page |
 
 The `kazuos-legacy` desktop, ported to the current Ring 3 environment. Click an app name in the launcher to open it. The `up` value at the right end of the taskbar is the time since boot.
 
-Notes supports appending ASCII text, newlines, and deleting from the end on a US keyboard layout (up to 1024 bytes). Calculator does integer arithmetic. In Paint, pick a color and draw by dragging with the left button. **There is no save feature.** Minimizing keeps the PID and contents; closing ends the process. Relaunching starts with a new PID and initial state.
+Notes supports appending ASCII text, newlines, and deleting from the end on a US keyboard layout (up to 1024 bytes). Calculator does integer arithmetic. In Paint, pick a color and draw by dragging with the left button. **There is no save feature.** Minimizing keeps the PID and contents; closing sends STOP and ends the process, force-terminating it after a 5 second grace period if it does not exit itself. The window stays visible, with a dimmed titlebar, during the grace period. Relaunching starts with a new PID and initial state.
 
 Task Manager updates PID, memory (KiB), CPU %, CPU ticks, and name every 0.5 seconds on a timer, never on input events. CPU ticks are execution time accumulated by the scheduler (3,579,545 ticks per second), and do not increase while a process is not running, such as when it is waiting for input. CPU % is the tick increase over the last sampling window divided by the elapsed wall time, shown as - until a process has been sampled twice. Select a row and press **End task** to terminate that app, including any unsaved contents. `idle` (PID 0), `init` (PID 1), and `desktop` (PID 10) cannot be ended with this button. Task Manager itself can, which closes it.
 

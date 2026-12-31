@@ -60,6 +60,13 @@ pub const STYLE_BORDERLESS: u64 = 1 << 8;
 pub const STYLE_TITLEBAR: u64 = 1 << 9;
 pub const STYLE_MOVABLE: u64 = 1 << 10;
 pub const STYLE_RESIZABLE: u64 = 1 << 11;
+// Titlebar button flags carried in SET_STYLE. A window without
+// WND_BTN_CLOSE has no close button; Task Manager can still end
+// it. The default style enables all three.
+pub const WND_BTN_CLOSE: u64 = 1 << 12;
+pub const WND_BTN_MIN: u64 = 1 << 13;
+pub const WND_BTN_MAX: u64 = 1 << 14;
+pub const WND_BTN_ALL: u64 = WND_BTN_CLOSE | WND_BTN_MIN | WND_BTN_MAX;
 
 // PAINT carries the current client size so a resized window can
 // redraw at its new dimensions. The kernel grows the surface to

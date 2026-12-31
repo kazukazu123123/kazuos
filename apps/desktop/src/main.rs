@@ -81,6 +81,10 @@ pub extern "sysv64" fn _start(_: u64) -> ! {
         }
         let wait = if wm.awaiting_client() {
             1_000_000
+        } else if wm.closing_pending() {
+            // Poll for the closing app to exit itself, and for
+            // the grace deadline, without sleeping a full tick.
+            50_000_000
         } else {
             screen.next_tick()
         };

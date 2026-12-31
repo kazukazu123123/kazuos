@@ -10,41 +10,117 @@ pub const BORDER: i32 = 4;
 pub const TITLE: i32 = 28;
 pub const TASKBAR: i32 = 40;
 const CLOSE: i32 = 18;
+const BTN_GAP: i32 = 4;
 pub const CLOCK_W: i32 = 100;
 const PAD: i32 = 6;
 const SLOT: i32 = 136;
 const PAGER: i32 = 24;
 
-pub fn close_rect(Rect(x, y, w, _): Rect) -> Rect {
-    Rect(
-        x + w - CLOSE - BORDER,
+#[cfg(feature = "selftest")]
+pub fn close_rect(r: Rect) -> Rect {
+    button_rect(r, WND_BTN_ALL, WND_BTN_CLOSE).unwrap()
+}
+// Enabled titlebar buttons pack against the right edge in
+// minimize, maximize, close order. A disabled button leaves no
+// gap, so the remaining buttons shift right.
+pub fn button_rect(Rect(x, y, w, _): Rect, buttons: u64, which: u64) -> Option<Rect> {
+    if buttons & which == 0 {
+        return None;
+    }
+    let right_of = [WND_BTN_MIN, WND_BTN_MAX, WND_BTN_CLOSE]
+        .iter()
+        .skip_while(|&&b| b != which)
+        .skip(1)
+        .filter(|&&b| buttons & b != 0)
+        .count() as i32;
+    Some(Rect(
+        x + w - BORDER - CLOSE - right_of * (CLOSE + BTN_GAP),
         y + (TITLE - CLOSE) / 2,
         CLOSE,
         CLOSE,
-    )
+    ))
 }
-pub fn frame(c: &mut Canvas, r: Rect, i: usize, active: bool, title: &str, titlebar: bool) {
+pub fn button_at(r: Rect, buttons: u64, x: i32, y: i32) -> Option<u64> {
+    [WND_BTN_MIN, WND_BTN_MAX, WND_BTN_CLOSE]
+        .into_iter()
+        .find(|&b| button_rect(r, buttons, b).is_some_and(|rect| rect.contains(x, y)))
+}
+#[allow(clippy::too_many_arguments)]
+pub fn frame(
+    c: &mut Canvas,
+    r: Rect,
+    i: usize,
+    active: bool,
+    title: &str,
+    titlebar: bool,
+    buttons: u64,
+    hover: Option<u64>,
+    pressed: Option<u64>,
+    closing: bool,
+) {
     let Rect(x, y, w, _) = r;
     c.rect(r, if active { 0x3a6ab8 } else { 0x444e5e });
     if !titlebar {
         return;
     }
-    c.rect(Rect(x, y, w, TITLE), if active { ACCENT } else { 0x4a5566 });
+    // A window in its close grace period dims its titlebar so
+    // the pending close is visible while it stays on screen.
+    let bar = if closing {
+        0x5a5a5a
+    } else if active {
+        ACCENT
+    } else {
+        0x4a5566
+    };
+    c.rect(Rect(x, y, w, TITLE), bar);
     c.text(
         x + BORDER + 4,
         y + (TITLE - GLYPH_H) / 2,
-        if active { WHITE } else { 0xced6e0 },
+        if active && !closing { WHITE } else { 0xced6e0 },
         title,
     );
-    if i != LAUNCHER {
-        let close = close_rect(r);
-        c.rect(close, 0xc04040);
-        c.text(
-            close.0 + (CLOSE - ADVANCE) / 2,
-            close.1 + (CLOSE - GLYPH_H) / 2,
-            WHITE,
-            "x",
-        );
+    if i == LAUNCHER {
+        return;
+    }
+    for which in [WND_BTN_MIN, WND_BTN_MAX, WND_BTN_CLOSE] {
+        let Some(b) = button_rect(r, buttons, which) else {
+            continue;
+        };
+        let shade = if pressed == Some(which) {
+            if which == WND_BTN_CLOSE {
+                0x802828
+            } else {
+                0x2c3644
+            }
+        } else if hover == Some(which) {
+            if which == WND_BTN_CLOSE {
+                0xe05050
+            } else {
+                0x66788e
+            }
+        } else if which == WND_BTN_CLOSE {
+            0xc04040
+        } else {
+            0x546276
+        };
+        c.rect(b, shade);
+        // The glyph shifts one pixel while pressed, like the
+        // Files context menu items.
+        let shift = i32::from(pressed == Some(which));
+        match which {
+            WND_BTN_MIN => c.rect(Rect(b.0 + 4 + shift, b.1 + CLOSE - 6 + shift, 10, 2), WHITE),
+            WND_BTN_MAX => {
+                let g = Rect(b.0 + 4 + shift, b.1 + 4 + shift, 10, 10);
+                c.rect(g, WHITE);
+                c.rect(Rect(g.0 + 2, g.1 + 2, 6, 6), shade);
+            }
+            _ => c.text(
+                b.0 + (CLOSE - ADVANCE) / 2 + shift,
+                b.1 + (CLOSE - GLYPH_H) / 2 + shift,
+                WHITE,
+                "x",
+            ),
+        }
     }
 }
 pub fn button(r: Rect, i: usize) -> Rect {

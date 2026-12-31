@@ -81,8 +81,13 @@ impl Manager {
         assert_eq!(self.bounds(notes_id).0, x - 20);
         let cross = shell::close_rect(self.bounds(notes_id));
         self.click(s, cross.0 + 5, cross.1 + 5);
-        assert!(self.win(notes_id).is_none());
+        // Close is not instant: STOP went out and the window
+        // stays visible during the grace period until the app
+        // exits itself, which start() waits for.
+        let win = self.win(notes_id).unwrap();
+        assert!(win.visible && win.closing_deadline.is_some());
         self.start();
+        assert!(self.win(notes_id).is_none());
         self.verify_idle();
 
         // Releasing on a different button must not open either application.
@@ -145,6 +150,26 @@ impl Manager {
         // are 136 px apart starting at x=6, so centers sit at 73/209/345
         // for the first three entries; the exact window IDs do not matter.
         self.click(s, 345, bar);
+        assert!(!self.visible(calc_id) && self.pid_of(calc_id) != 0);
+        self.click(s, 345, bar);
+        assert_eq!(self.focus, Some(calc_id));
+        // Titlebar buttons: maximize fills the screen above the
+        // taskbar, clicking again restores the previous bounds,
+        // and minimize hides to the taskbar.
+        let before = self.bounds(calc_id);
+        let max_btn = shell::button_rect(before, WND_BTN_ALL, WND_BTN_MAX).unwrap();
+        self.click(s, max_btn.0 + 5, max_btn.1 + 5);
+        self.start();
+        assert_eq!(
+            self.bounds(calc_id),
+            Rect(0, 0, s.w as i32, s.h as i32 - TASKBAR)
+        );
+        let max_btn = shell::button_rect(self.bounds(calc_id), WND_BTN_ALL, WND_BTN_MAX).unwrap();
+        self.click(s, max_btn.0 + 5, max_btn.1 + 5);
+        self.start();
+        assert_eq!(self.bounds(calc_id), before);
+        let min_btn = shell::button_rect(before, WND_BTN_ALL, WND_BTN_MIN).unwrap();
+        self.click(s, min_btn.0 + 5, min_btn.1 + 5);
         assert!(!self.visible(calc_id) && self.pid_of(calc_id) != 0);
         self.click(s, 345, bar);
         assert_eq!(self.focus, Some(calc_id));
@@ -332,12 +357,26 @@ impl Manager {
                         );
                     }
                 }
+                // Button flags pack from the right: without
+                // CLOSE, MIN and MAX shift right and no close
+                // button is hit-testable.
+                let r = Rect(100, 100, 400, 300);
+                assert_eq!(
+                    shell::button_at(r, WND_BTN_MIN | WND_BTN_MAX, 478, 110),
+                    Some(WND_BTN_MAX)
+                );
+                assert_eq!(shell::button_rect(r, WND_BTN_MIN, WND_BTN_CLOSE), None);
+                assert_eq!(
+                    shell::button_at(r, WND_BTN_ALL, 478, 110),
+                    Some(WND_BTN_CLOSE)
+                );
                 let win = self.win_mut(paint_id).unwrap();
                 win.style = Style {
                     borderless: true,
                     titlebar: false,
                     movable: false,
                     resizable: false,
+                    buttons: WND_BTN_ALL,
                 };
                 assert_eq!(win.insets(), (0, 0, 0));
                 win.style = Style::default();
@@ -519,6 +558,22 @@ impl Manager {
         self.start();
         self.check_label(files_id, 12, 64, "bin/", 0xe6ebf0, 0x161c26);
         self.hide(files_id, true);
+        // Force close: a closing window whose grace deadline
+        // passes is terminated and reclaimed even though the
+        // window stayed visible for the whole period. Expiring
+        // the deadline directly stands in for an app that never
+        // answers STOP.
+        self.event(s, Input::Key(60, true));
+        self.start();
+        let stuck_id = self.focus.unwrap();
+        let stuck_pid = self.pid_of(stuck_id);
+        self.request_close(stuck_id);
+        let win = self.win(stuck_id).unwrap();
+        assert!(win.visible && win.closing_deadline.is_some());
+        self.win_mut(stuck_id).unwrap().closing_deadline = Some(0);
+        self.replies();
+        assert!(self.win(stuck_id).is_none());
+        assert_eq!(self.info_of(stuck_pid).0, NO_PROCESS);
         self.check_instances(s);
         // At the minimum supported width, exercise the legacy page switcher
         // with more entries than fit on one page.

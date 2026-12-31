@@ -30,6 +30,7 @@ struct Style {
     titlebar: bool,
     movable: bool,
     resizable: bool,
+    buttons: u64,
 }
 impl Default for Style {
     fn default() -> Self {
@@ -38,6 +39,7 @@ impl Default for Style {
             titlebar: true,
             movable: true,
             resizable: true,
+            buttons: WND_BTN_ALL,
         }
     }
 }
@@ -144,6 +146,13 @@ struct Window {
     // in-flight request, so its pixels have exactly this size.
     client_size: (i32, i32),
     style: Style,
+    // Bounds to return to when un-maximizing.
+    restore: Option<Rect>,
+    // Close requested: STOP was sent and the window stays
+    // visible until the app exits or this deadline passes and
+    // the compositor force-terminates it.
+    closing_deadline: Option<u64>,
+    stop_sent: bool,
     visible: bool,
     busy: bool,
     source: *const u32,
@@ -338,6 +347,15 @@ pub struct Manager {
     hover_launcher: Option<usize>,
     armed: Option<usize>,
     pressed: Option<usize>,
+    // Titlebar button under the cursor, and the one armed by a
+    // press (window ID, WND_BTN_* flag). The action fires on
+    // release over the same button, like other buttons.
+    hover_btn: Option<(usize, u64)>,
+    armed_btn: Option<(usize, u64)>,
+    pressed_btn: Option<(usize, u64)>,
+    // How long a closing window may take to exit itself before
+    // it is force-terminated. Selftests shorten it.
+    close_grace_ns: u64,
     buttons: u8,
     screen: (i32, i32),
     // Scene region changed since the last draw. Dragging invalidates
@@ -364,6 +382,10 @@ impl Manager {
             cascade: 0,
             armed: None,
             pressed: None,
+            hover_btn: None,
+            armed_btn: None,
+            pressed_btn: None,
+            close_grace_ns: 5_000_000_000,
             drag: None,
             capture: None,
             hover: None,
@@ -461,7 +483,7 @@ impl Manager {
                 if target != 0
                     && let Some(id) = self.windows.iter().find(|w| w.pid == target).map(|w| w.id)
                 {
-                    self.hide(id, true);
+                    self.request_close(id);
                     changed = true;
                 }
                 continue;
@@ -472,6 +494,7 @@ impl Manager {
                     titlebar: msg & STYLE_TITLEBAR != 0,
                     movable: msg & STYLE_MOVABLE != 0,
                     resizable: msg & STYLE_RESIZABLE != 0,
+                    buttons: msg & WND_BTN_ALL,
                 };
                 let win = self.win_mut(i).unwrap();
                 if win.style != style {
@@ -526,7 +549,70 @@ impl Manager {
             }
             w.dispatch()
         }
+        changed | self.poll_closing()
+    }
+    // Finish closing windows whose app exited itself, and
+    // force-terminate the ones still alive at their deadline.
+    // The window stays visible for the whole grace period.
+    fn poll_closing(&mut self) -> bool {
+        if !self.windows.iter().any(|w| w.closing_deadline.is_some()) {
+            return false;
+        }
+        let mut live = alloc::vec::Vec::new();
+        for index in 0.. {
+            let pid = call(GET_PROCESS_INFO, index, 0).0;
+            if pid == NO_PROCESS {
+                break;
+            }
+            live.push(pid);
+        }
+        let now = crate::now();
+        let done: Vec<usize> = self
+            .windows
+            .iter()
+            .filter(|w| {
+                w.closing_deadline
+                    .is_some_and(|deadline| !live.contains(&w.pid) || now >= deadline)
+            })
+            .map(|w| w.id)
+            .collect();
+        // Retry STOP for windows whose channel was not ready
+        // when the close was requested.
+        let retry: Vec<u64> = self
+            .windows
+            .iter()
+            .filter(|w| w.closing_deadline.is_some() && !w.stop_sent && !done.contains(&w.id))
+            .map(|w| w.pid)
+            .collect();
+        for pid in retry {
+            if send_window(pid, STOP)
+                && let Some(w) = self.windows.iter_mut().find(|w| w.pid == pid)
+            {
+                w.stop_sent = true;
+            }
+        }
+        let changed = !done.is_empty();
+        for id in done {
+            self.hide(id, true);
+        }
         changed
+    }
+    pub fn closing_pending(&self) -> bool {
+        self.windows.iter().any(|w| w.closing_deadline.is_some())
+    }
+    // Ask a window to close without hiding it: STOP goes out,
+    // the titlebar dims, and poll_closing removes the window
+    // when the app exits or the grace period expires.
+    fn request_close(&mut self, i: usize) {
+        let deadline = crate::now() + self.close_grace_ns;
+        let Some(win) = self.win_mut(i) else { return };
+        if win.closing_deadline.is_some() {
+            return;
+        }
+        win.closing_deadline = Some(deadline);
+        let pid = win.pid;
+        win.stop_sent = send_window(pid, STOP);
+        self.invalidate_id(i);
     }
     pub fn tick(&mut self) -> bool {
         // Enumerate live processes once; windows whose PID is gone crashed
@@ -562,7 +648,9 @@ impl Manager {
     }
     #[cfg(feature = "selftest")]
     pub fn pending(&self) -> bool {
-        self.windows.iter().any(|w| w.busy || w.len != 0)
+        self.windows
+            .iter()
+            .any(|w| w.busy || w.len != 0 || w.closing_deadline.is_some())
     }
     // A queued event could not be dispatched yet, usually because
     // the client has not created its channel. The main loop polls
@@ -654,6 +742,9 @@ impl Manager {
             shown: (w, h),
             client_size: (w, h),
             style: Style::default(),
+            restore: None,
+            closing_deadline: None,
+            stop_sent: false,
             visible: false,
             busy: false,
             source: os::grant(id as u64, false),
@@ -738,9 +829,75 @@ impl Manager {
         if self.hover == Some(i) {
             self.hover = None
         }
+        if self.hover_btn.is_some_and(|(id, _)| id == i) {
+            self.hover_btn = None
+        }
+        if self.armed_btn.is_some_and(|(id, _)| id == i) {
+            self.armed_btn = None;
+            self.pressed_btn = None;
+        }
         if self.focus == Some(i) {
             self.set_focus(None)
         }
+    }
+    // Move and resize a window to new bounds, growing the
+    // surface and queueing PAINT when the client size changes.
+    // False keeps the old bounds, as in resize().
+    fn set_bounds(&mut self, i: usize, r: Rect) -> bool {
+        let win = self.win(i).unwrap();
+        let (left, top, bottom) = win.insets();
+        let size = (r.2 - 2 * left, r.3 - top - bottom);
+        if win.size != size {
+            if call(
+                SURFACE_RESIZE,
+                i as u64,
+                size.0 as u64 | (size.1 as u64) << 32,
+            )
+            .0 != 0
+            {
+                return false;
+            }
+            let win = self.win_mut(i).unwrap();
+            if !prepare_snapshot(&mut win.pending_snapshot, (size.0 * size.1) as usize) {
+                return false;
+            }
+            win.size = size;
+            win.enqueue_paint();
+        }
+        let old = self.bounds(i);
+        self.win_mut(i).unwrap().bounds = r;
+        self.invalidate(old.union(r));
+        self.invalidate_taskbar();
+        true
+    }
+    fn toggle_maximize(&mut self, i: usize) {
+        if let Some(restore) = self.win(i).unwrap().restore {
+            if self.set_bounds(i, restore) {
+                self.win_mut(i).unwrap().restore = None;
+            }
+        } else {
+            let old = self.bounds(i);
+            let full = Rect(0, 0, self.screen.0, self.screen.1 - TASKBAR);
+            if self.set_bounds(i, full) {
+                self.win_mut(i).unwrap().restore = Some(old);
+            }
+        }
+    }
+    fn titlebar_button(&self, x: i32, y: i32) -> Option<(usize, u64)> {
+        let i = self
+            .order
+            .iter()
+            .rev()
+            .copied()
+            .find(|&i| self.visible(i) && self.bounds(i).contains(x, y))?;
+        if i == LAUNCHER {
+            return None;
+        }
+        let win = self.win(i).unwrap();
+        if win.style.borderless || !win.style.titlebar {
+            return None;
+        }
+        shell::button_at(self.bounds(i), win.style.buttons, x, y).map(|b| (i, b))
     }
     fn launcher_hit(&self, x: i32, y: i32) -> Option<usize> {
         (0..APPS.len()).find(|&i| shell::button(self.launcher, i).contains(x, y))
@@ -787,8 +944,15 @@ impl Manager {
         }
         let win = self.win(i).unwrap();
         let (style, client) = (win.style, win.client_rect(r));
-        if style.titlebar && !style.borderless && shell::close_rect(r).contains(x, y) {
-            self.hide(i, true)
+        if style.titlebar
+            && !style.borderless
+            && let Some(which) = shell::button_at(r, style.buttons, x, y)
+        {
+            // Arm the titlebar button; the action fires on
+            // release over the same button.
+            self.armed_btn = Some((i, which));
+            self.pressed_btn = Some((i, which));
+            self.invalidate_id(i);
         } else if style.resizable && edge_at(r, x, y) != 0 {
             self.drag = Some(Drag::Resize(i, edge_at(r, x, y), r, x, y))
         } else if style.movable && !client.contains(x, y) {
@@ -838,6 +1002,27 @@ impl Manager {
             self.right_press(s)
         }
         let (x, y) = (s.x, s.y);
+        if let Some(armed) = self.armed_btn {
+            if down {
+                let pressed = (self.titlebar_button(x, y) == Some(armed)).then_some(armed);
+                if self.pressed_btn != pressed {
+                    self.pressed_btn = pressed;
+                    self.invalidate_id(armed.0);
+                }
+                return true;
+            }
+            self.armed_btn = None;
+            self.pressed_btn = None;
+            self.invalidate_id(armed.0);
+            if self.titlebar_button(x, y) == Some(armed) {
+                match armed.1 {
+                    WND_BTN_MIN => self.hide(armed.0, false),
+                    WND_BTN_MAX => self.toggle_maximize(armed.0),
+                    _ => self.request_close(armed.0),
+                }
+            }
+            return true;
+        }
         if let Some(drag) = self.drag {
             if down {
                 match drag {
@@ -852,6 +1037,9 @@ impl Manager {
                         r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
                         let new = self.bounds(i);
                         if new != old {
+                            if let Some(win) = self.win_mut(i) {
+                                win.restore = None;
+                            }
                             self.invalidate(old.union(new));
                         }
                     }
@@ -914,6 +1102,16 @@ impl Manager {
                 if self.hover_launcher != launcher_hover {
                     self.hover_launcher = launcher_hover;
                     self.invalidate_id(LAUNCHER);
+                }
+                let btn_hover = self.titlebar_button(x, y);
+                if self.hover_btn != btn_hover {
+                    if let Some((old, _)) = self.hover_btn {
+                        self.invalidate_id(old);
+                    }
+                    if let Some((new, _)) = btn_hover {
+                        self.invalidate_id(new);
+                    }
+                    self.hover_btn = btn_hover;
                 }
                 // Hover cursor: resize arrows on the edges of a
                 // resizable window. A movable frame keeps the
@@ -1031,7 +1229,9 @@ impl Manager {
             win.size = (w, h);
             win.enqueue_paint();
         }
-        self.win_mut(i).unwrap().bounds = r;
+        let win = self.win_mut(i).unwrap();
+        win.bounds = r;
+        win.restore = None;
         self.invalidate(old.union(r));
     }
     pub fn event(&mut self, s: &mut Screen, event: Input) -> bool {
@@ -1070,7 +1270,7 @@ impl Manager {
             }
             62 if down && self.alt => {
                 if let Some(i) = self.focus {
-                    self.hide(i, true)
+                    self.request_close(i)
                 }
                 return true;
             }
@@ -1166,6 +1366,10 @@ impl Manager {
                     self.focus == Some(i),
                     self.label(i).text(),
                     true,
+                    0,
+                    None,
+                    None,
+                    false,
                 );
                 shell::launcher(&mut c, r, self.pressed, self.hover_launcher);
                 if let Some(error) = self.error {
@@ -1181,6 +1385,10 @@ impl Manager {
                         self.focus == Some(i),
                         Self::window_label(w, counts[w.app] > 1).text(),
                         w.style.titlebar,
+                        w.style.buttons,
+                        self.hover_btn.filter(|&(id, _)| id == i).map(|(_, b)| b),
+                        self.pressed_btn.filter(|&(id, _)| id == i).map(|(_, b)| b),
+                        w.closing_deadline.is_some(),
                     );
                 }
                 w.draw(&mut c, r)

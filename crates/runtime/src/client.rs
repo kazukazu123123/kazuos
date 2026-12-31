@@ -3,8 +3,9 @@ use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use kazuos_abi::*;
 use kazuos_gui::{
     COMMIT, Canvas, SET_BLUR, SET_STYLE, STOP, STYLE_BORDERLESS, STYLE_MOVABLE, STYLE_RESIZABLE,
-    STYLE_TITLEBAR, paint_size,
+    STYLE_TITLEBAR, WND_BTN_ALL, paint_size,
 };
+pub use kazuos_gui::{WND_BTN_ALL as WND_BUTTONS, WND_BTN_CLOSE, WND_BTN_MAX, WND_BTN_MIN};
 
 // Sender fd for the compositor channel, opened by run() (or
 // lazily by the first request below). Zero means not opened yet;
@@ -42,6 +43,9 @@ pub struct WindowStyle {
     pub titlebar: bool,
     pub movable: bool,
     pub resizable: bool,
+    // Titlebar buttons: any combination of WND_BTN_CLOSE,
+    // WND_BTN_MIN and WND_BTN_MAX.
+    pub buttons: u64,
 }
 impl Default for WindowStyle {
     fn default() -> Self {
@@ -50,6 +54,7 @@ impl Default for WindowStyle {
             titlebar: true,
             movable: true,
             resizable: true,
+            buttons: WND_BTN_ALL,
         }
     }
 }
@@ -67,6 +72,7 @@ pub fn set_window_style(style: WindowStyle) {
     if style.resizable {
         msg |= STYLE_RESIZABLE;
     }
+    msg |= style.buttons & WND_BTN_ALL;
     send_desktop(msg);
 }
 
