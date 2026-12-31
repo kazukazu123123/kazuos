@@ -64,6 +64,39 @@ impl Viewer {
     fn max_scroll(&self, c: &Canvas) -> usize {
         self.rows(Self::cols(c)).saturating_sub(Self::visible(c))
     }
+    fn bar(c: &Canvas) -> Rect {
+        Rect(c.w - BAR_W - 4, TOP, BAR_W, c.h - TOP - 8)
+    }
+    // Thumb geometry is the single source for both drawing and
+    // pointer mapping, so the drag scale always matches the
+    // thumb on screen, even when it is taller than the minimum.
+    fn thumb(&self, c: &Canvas) -> Rect {
+        let bar = Self::bar(c);
+        let total = self.rows(Self::cols(c)).max(1);
+        let visible = Self::visible(c).min(total);
+        let height = (bar.3 * visible as i32 / total as i32).max(24).min(bar.3);
+        let span = bar.3 - height;
+        let max = self.max_scroll(c);
+        let y = bar.1
+            + if max == 0 {
+                0
+            } else {
+                span * self.scroll.min(max) as i32 / max as i32
+            };
+        Rect(bar.0, y, bar.2, height)
+    }
+    fn scroll_to(&mut self, c: &Canvas, y: i32) {
+        let bar = Self::bar(c);
+        let thumb = self.thumb(c);
+        let span = (bar.3 - thumb.3).max(1);
+        let at = (y - bar.1 - thumb.3 / 2).clamp(0, span);
+        let max = self.max_scroll(c);
+        // Round to the nearest row so the pointer position and
+        // the drawn thumb position stay inverses of each other.
+        self.scroll = (at as usize * max + span as usize / 2) / span as usize;
+        self.scroll = self.scroll.min(max);
+        self.follow = self.scroll >= max;
+    }
     fn poll(&mut self) {
         if self.fd.is_none() {
             match file_open(DEV_KLOG) {
@@ -115,12 +148,8 @@ impl Viewer {
                     self.scroll = 0;
                 }
                 // Scrollbar: click or drag in the track.
-                let bar = Rect(c.w - BAR_W - 4, TOP, BAR_W, c.h - TOP - 8);
-                if b & BUTTON_LEFT != 0 && bar.contains(x, y) && self.max_scroll(c) > 0 {
-                    let span = (bar.3 - 24).max(1);
-                    let at = (y - bar.1 - 12).clamp(0, span);
-                    self.scroll = (at as usize * self.max_scroll(c)).div_ceil(span as usize);
-                    self.follow = self.scroll >= self.max_scroll(c);
+                if b & BUTTON_LEFT != 0 && Self::bar(c).contains(x, y) && self.max_scroll(c) > 0 {
+                    self.scroll_to(c, y);
                 }
             }
             KEY if event & (1 << 24) != 0 => {
@@ -200,15 +229,9 @@ impl Viewer {
             }
         }
         // Scrollbar thumb, sized by the visible fraction.
-        let max = self.max_scroll(c);
-        if max > 0 {
-            let track = Rect(c.w - BAR_W - 4, TOP, BAR_W, c.h - TOP - 8);
-            c.rect(track, 0x202938);
-            let total = self.rows(cols).max(1);
-            let thumb_h = (track.3 * visible as i32 / total as i32).clamp(24, track.3);
-            let span = track.3 - thumb_h;
-            let thumb_y = track.1 + span * self.scroll as i32 / max as i32;
-            c.rect(Rect(track.0, thumb_y, BAR_W, thumb_h), 0x465466);
+        if self.max_scroll(c) > 0 {
+            c.rect(Self::bar(c), 0x202938);
+            c.rect(self.thumb(c), 0x465466);
         }
     }
 }
