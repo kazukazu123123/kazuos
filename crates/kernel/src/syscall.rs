@@ -30,8 +30,8 @@ pub fn dispatch(n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64, bool) {
             crate::devices::present();
             0
         }
-        FILE_OPEN | FILE_READ | FILE_CLOSE | DIR_READ | FILE_INFO | INPUT_NEXT_FD | IPC_CREATE
-        | IPC_OPEN | IPC_SEND | IPC_RECEIVE | IPC_CLOSE => {
+        FILE_OPEN | FILE_READ | FILE_WRITE | FILE_IOCTL | FILE_CLOSE | DIR_READ | FILE_INFO
+        | INPUT_NEXT_FD | IPC_CREATE | IPC_OPEN | IPC_SEND | IPC_RECEIVE | IPC_CLOSE => {
             let (pid, image) = (scheduler::pid(), scheduler::image());
             let (r, x, y) = scheduler::files(|files| files.io(n, a, b, c, pid, image));
             if n == IPC_SEND && r == 0 {
@@ -40,6 +40,17 @@ pub fn dispatch(n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64, bool) {
             }
             return (r, x, y, false);
         }
+        KDM_CLAIM => {
+            let (r, va) = crate::kdm::claim(scheduler::pid(), scheduler::image(), a, b, c);
+            return (r, va, 0, false);
+        }
+        KDM_RELEASE => crate::kdm::release(scheduler::pid(), scheduler::image(), a, b, c),
+        KDM_PORT_READ => {
+            let (r, value) = crate::kdm::port_read(scheduler::pid(), scheduler::image(), a, b);
+            return (r, value, 0, false);
+        }
+        KDM_PORT_WRITE => crate::kdm::port_write(scheduler::pid(), scheduler::image(), a, b, c),
+        KDM_IRQ_WAIT => crate::kdm::irq_wait(scheduler::pid(), scheduler::image(), a),
         LOG_WRITE => {
             let mut buf = [0; 512];
             match crate::arch::paging::user::copy_bytes(a, b, &mut buf) {

@@ -33,6 +33,8 @@ Task Manager updates PID, memory (KiB), CPU %, CPU ticks, and name every 0.5 sec
 
 Files is a read-only file manager over the initramfs at the root, with `/dev` as a virtual tree. Open it from the launcher. A single click selects an entry and shows its kind and size, with a short text preview when the file looks like text. Double click or Enter opens it: a directory is entered and a catalog binary in `/bin` is launched through the desktop. Right click opens a context menu with Open or Launch, Info, Refresh, and Back. Arrow keys move the selection.
 
+Device files live under `/dev` in the same namespace: `/dev/input/mouse` and `keyboard` for the compositor, and the writable `/dev/null` and `/dev/zero`. Regular files are read-only; FILE_WRITE and FILE_IOCTL act on device fds. Ring 3 driver modules (KDM) claim ports, IRQs, and MMIO ranges from the kernel exclusively; only allowlisted driver images may claim, and init's selftest exercises the mechanism against the RTC ports. There is no catalog driver yet, and PS/2 stays in the kernel.
+
 Each of `apps/{init,desktop,notes,calculator,paint,taskmgr,files}` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
 
 Notes, Calculator, Paint, and Files can each be opened multiple times, with no fixed limit on the total number of windows. When the same app is open more than once, `#PID` is appended to its title and taskbar entry. Click the taskbar to return to an existing window. Task Manager is limited to a single instance.

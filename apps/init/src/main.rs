@@ -5,8 +5,9 @@ use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use kazuos_abi::*;
 
 use kazuos_runtime::{
-    call, dir_read, exit, file_close, file_info, file_open, file_read, ipc_close, ipc_create,
-    ipc_open, ipc_receive, ipc_send,
+    call, dir_read, exit, file_close, file_info, file_ioctl, file_open, file_read, file_write,
+    ipc_close, ipc_create, ipc_open, ipc_receive, ipc_send, kdm_claim, kdm_port_read,
+    kdm_port_write, kdm_release,
 };
 
 static PRIVATE: AtomicU64 = AtomicU64::new(0);
@@ -63,6 +64,66 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     let count = list("/dev/input", &mut names, &mut lens);
     let dev: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
     assert!(dev.contains(&b"mouse".as_slice()) && dev.contains(&b"keyboard".as_slice()));
+    // /dev/null and /dev/zero are the writable devices: writes are
+    // discarded, null reads as EOF, zero reads as zeros, and
+    // IOCTL_INFO answers on any fd while unknown requests fail.
+    let count = list("/dev", &mut names, &mut lens);
+    let dev: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
+    assert!(
+        dev.contains(&b"input".as_slice())
+            && dev.contains(&b"null".as_slice())
+            && dev.contains(&b"zero".as_slice())
+    );
+    let null = file_open(DEV_NULL).unwrap();
+    assert_eq!(file_info(null).unwrap().0, FILE_KIND_DEVICE);
+    assert_eq!(file_ioctl(null, IOCTL_INFO, 0).unwrap().0, FILE_KIND_DEVICE);
+    assert_eq!(file_ioctl(null, 999, 0), Err(INVALID));
+    assert_eq!(file_write(null, b"discard me"), Ok(10));
+    assert_eq!(file_read(null, &mut magic), Ok(0));
+    assert_eq!(file_close(null), Ok(()));
+    let zero = file_open(DEV_ZERO).unwrap();
+    let mut zeros = [0xff; 16];
+    assert_eq!(file_read(zero, &mut zeros), Ok(16));
+    assert!(zeros.iter().all(|&b| b == 0));
+    assert_eq!(file_write(zero, b"x"), Ok(1));
+    assert_eq!(file_close(zero), Ok(()));
+    // Regular files and directories refuse writes.
+    let fd = file_open("/bin/init").unwrap();
+    assert_eq!(file_write(fd, b"x"), Err(READ_ONLY));
+    assert_eq!(file_ioctl(fd, IOCTL_INFO, 0).unwrap().0, FILE_KIND_FILE);
+    assert_eq!(file_close(fd), Ok(()));
+    let fd = file_open("/bin").unwrap();
+    assert_eq!(file_write(fd, b"x"), Err(IS_DIRECTORY));
+    assert_eq!(file_close(fd), Ok(()));
+    if id == 1 {
+        // KDM sample: claim the RTC ports and read the seconds
+        // register. No sound, no catalog driver yet; this proves
+        // the claim, mediated port I/O, and release path. Kernel
+        // ports and the PS/2 IRQ stay unclaimable.
+        assert_eq!(kdm_claim(KDM_PORTS, 0x60, 1), Err(DENIED));
+        assert_eq!(kdm_claim(KDM_IRQ, 1, 0), Err(DENIED));
+        assert_eq!(kdm_claim(KDM_MMIO, 0, 4096), Err(INVALID));
+        assert_eq!(kdm_port_read(0x71, 1), Err(DENIED));
+        kdm_claim(KDM_PORTS, 0x70, 2).unwrap();
+        assert_eq!(kdm_claim(KDM_PORTS, 0x70, 2), Err(ALREADY_EXISTS));
+        // Wait out an RTC update cycle, then read seconds. The
+        // value is BCD unless the binary-mode bit says otherwise.
+        let mut seconds = 0;
+        for _ in 0..100 {
+            kdm_port_write(0x70, 1, 0x8a).unwrap();
+            if kdm_port_read(0x71, 1).unwrap() & 0x80 == 0 {
+                kdm_port_write(0x70, 1, 0x80).unwrap();
+                seconds = kdm_port_read(0x71, 1).unwrap();
+                break;
+            }
+            call(YIELD, 0, 0);
+        }
+        let decoded = (seconds >> 4) * 10 + (seconds & 0xf);
+        assert!(seconds < 60 || decoded < 60, "RTC seconds {seconds:#x}");
+        kdm_release(KDM_PORTS, 0x70, 2).unwrap();
+        assert_eq!(kdm_port_read(0x71, 1), Err(DENIED));
+        assert_eq!(kdm_release(KDM_PORTS, 0x70, 2), Err(NOT_FOUND));
+    }
     assert_eq!(file_open("/nope"), Err(NOT_FOUND));
     assert_eq!(file_open("/../etc"), Err(INVALID));
     assert_eq!(file_open("bin/init"), Err(INVALID));

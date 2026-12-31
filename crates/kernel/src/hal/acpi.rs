@@ -2,7 +2,7 @@ use crate::boot::regions;
 use alloc::vec::Vec;
 use kazuos_boot_protocol::BootInfo;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Platform {
     pub lapic: u64,
     pub io: Vec<(u32, u32)>,

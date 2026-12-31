@@ -18,8 +18,9 @@ pub fn call3(mut n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64) {
     }
     (n, x, y)
 }
-// Read-only files: the initramfs at the root, plus /dev/input devices
-// for the compositor. Errors are the sentinel codes from kazuos_abi.
+// Files: the read-only initramfs at the root, plus /dev devices.
+// Writes go to device fds only; regular files return READ_ONLY.
+// Errors are the sentinel codes from kazuos_abi.
 pub fn file_open(path: &str) -> Result<u64, u64> {
     match call(FILE_OPEN, path.as_ptr() as u64, path.len() as u64).0 {
         fd if fd < 3 + MAX_FDS as u64 => Ok(fd),
@@ -31,6 +32,18 @@ pub fn file_read(fd: u64, buf: &mut [u8]) -> Result<usize, u64> {
         n if n <= buf.len() as u64 => Ok(n as usize),
         error => Err(error),
     }
+}
+pub fn file_write(fd: u64, buf: &[u8]) -> Result<usize, u64> {
+    match call3(FILE_WRITE, fd, buf.as_ptr() as u64, buf.len() as u64).0 {
+        n if n <= buf.len() as u64 => Ok(n as usize),
+        error => Err(error),
+    }
+}
+// One control request on an fd. IOCTL_INFO returns the kind and
+// size; device classes number their own requests above it.
+pub fn file_ioctl(fd: u64, request: u64, arg: u64) -> Result<(u64, u64), u64> {
+    let (r, x, y) = call3(FILE_IOCTL, fd, request, arg);
+    if r == 0 { Ok((x, y)) } else { Err(r) }
 }
 pub fn file_close(fd: u64) -> Result<(), u64> {
     match call(FILE_CLOSE, fd, 0).0 {
@@ -51,6 +64,48 @@ pub fn dir_read(fd: u64, buf: &mut [u8]) -> Result<Option<(usize, u64, u64)>, u6
 pub fn file_info(fd: u64) -> Result<(u64, u64), u64> {
     let (r, kind, size) = call(FILE_INFO, fd, 0);
     if r == 0 { Ok((kind, size)) } else { Err(r) }
+}
+// KazuOS Driver Module: claim hardware from the kernel. Only
+// driver images may claim; everyone else gets DENIED. An MMIO
+// claim returns the user address the range was mapped at.
+pub fn kdm_claim(kind: u64, base: u64, len: u64) -> Result<u64, u64> {
+    let (r, va, _) = call3(KDM_CLAIM, kind, base, len);
+    if r == 0 { Ok(va) } else { Err(r) }
+}
+pub fn kdm_release(kind: u64, base: u64, len: u64) -> Result<(), u64> {
+    match call3(KDM_RELEASE, kind, base, len).0 {
+        0 => Ok(()),
+        error => Err(error),
+    }
+}
+pub fn kdm_port_read(port: u64, width: u64) -> Result<u64, u64> {
+    let (r, value, _) = call(KDM_PORT_READ, port, width);
+    if r == 0 { Ok(value) } else { Err(r) }
+}
+pub fn kdm_port_write(port: u64, width: u64, value: u64) -> Result<(), u64> {
+    match call3(KDM_PORT_WRITE, port, width, value).0 {
+        0 => Ok(()),
+        error => Err(error),
+    }
+}
+// Wait for one interrupt on a claimed IRQ, up to timeout_ns.
+// The kernel take is non-blocking; WAIT_EVENT sleeps between
+// takes and a pending claimed IRQ wakes it.
+pub fn kdm_irq_wait(irq: u64, timeout_ns: u64) -> Result<(), u64> {
+    let start = call(MONOTONIC_NS, 0, 0).0;
+    loop {
+        match call(KDM_IRQ_WAIT, irq, 0).0 {
+            0 => return Ok(()),
+            AGAIN => {
+                let elapsed = call(MONOTONIC_NS, 0, 0).0 - start;
+                if elapsed >= timeout_ns {
+                    return Err(AGAIN);
+                }
+                call(WAIT_EVENT, timeout_ns - elapsed, 0);
+            }
+            error => return Err(error),
+        }
+    }
 }
 pub fn exit(n: u64) -> ! {
     // The kernel removes this task before the interrupt returns.

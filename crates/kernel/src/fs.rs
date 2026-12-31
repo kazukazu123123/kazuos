@@ -1,8 +1,10 @@
 // Read-only filesystem over the initramfs, mounted at the root. The
 // CPIO archive holds only regular files such as bin/init; directories
 // are implied by path prefixes. /dev and /dev/input are virtual
-// directories, and the two input devices are files in the same
-// namespace, openable only by the compositor.
+// directories, and the devices are files in the same namespace: the
+// two input devices open only for the compositor, while /dev/null
+// and /dev/zero are the writable sink and zero source that give
+// FILE_WRITE and FILE_IOCTL a device to act on.
 use crate::{
     arch::paging::user,
     bsp::Cell,
@@ -109,15 +111,20 @@ enum Kind {
         len: usize,
         next: usize,
     },
-    Device {
-        mouse: bool,
-    },
+    Device(Device),
     // One end of a named IPC channel in the same descriptor
     // table. Only the creator end may receive.
     Ipc {
         channel: Arc<Channel>,
         creator: bool,
     },
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Device {
+    Mouse,
+    Keyboard,
+    Null,
+    Zero,
 }
 pub struct Files([Option<Kind>; MAX_FDS]);
 impl Files {
@@ -161,6 +168,8 @@ impl Files {
         match op {
             FILE_OPEN => self.open(a, b, pid),
             FILE_READ => self.read(a, b, c),
+            FILE_WRITE => self.write(a, b, c),
+            FILE_IOCTL => self.ioctl(a, b, c),
             // FILE_CLOSE and IPC_CLOSE share the descriptor table,
             // so either closes either kind of fd.
             FILE_CLOSE | IPC_CLOSE => self.close(a),
@@ -191,7 +200,7 @@ impl Files {
             FILE_INFO => match self.slot(a) {
                 Some(Kind::File { data, .. }) => (0, FILE_KIND_FILE, data.len() as u64),
                 Some(Kind::Dir { .. }) => (0, FILE_KIND_DIR, 0),
-                Some(Kind::Device { .. }) => (0, FILE_KIND_DEVICE, 0),
+                Some(Kind::Device(_)) => (0, FILE_KIND_DEVICE, 0),
                 Some(Kind::Ipc { .. }) => (0, FILE_KIND_IPC, 0),
                 None => (BAD_FD, 0, 0),
             },
@@ -202,11 +211,15 @@ impl Files {
                 let Some(event) = input::front() else {
                     return (AGAIN, 0, 0);
                 };
-                let mouse = matches!(event, Event::Mouse { .. });
+                let device = if matches!(event, Event::Mouse { .. }) {
+                    Device::Mouse
+                } else {
+                    Device::Keyboard
+                };
                 let fd = self
                     .0
                     .iter()
-                    .position(|s| matches!(s, Some(Kind::Device { mouse: m }) if *m == mouse))
+                    .position(|s| matches!(s, Some(Kind::Device(d)) if *d == device))
                     .map_or(BAD_FD, |i| 3 + i as u64);
                 (fd, 0, 0)
             }
@@ -227,9 +240,15 @@ impl Files {
             if pid != DESKTOP {
                 return (DENIED, 0, 0);
             }
-            Kind::Device {
-                mouse: path == b"dev/input/mouse",
-            }
+            Kind::Device(if path == b"dev/input/mouse" {
+                Device::Mouse
+            } else {
+                Device::Keyboard
+            })
+        } else if path == b"dev/null" {
+            Kind::Device(Device::Null)
+        } else if path == b"dev/zero" {
+            Kind::Device(Device::Zero)
         } else if let Some(entry) = entries().find(|e| e.name == path) {
             Kind::File {
                 data: entry.data,
@@ -282,11 +301,29 @@ impl Files {
         match kind {
             Kind::Dir { .. } => (IS_DIRECTORY, 0, 0),
             Kind::Ipc { .. } => (INVALID, 0, 0),
-            Kind::Device { mouse } => {
+            Kind::Device(Device::Null) => (0, 0, 0),
+            Kind::Device(Device::Zero) => {
+                let count = (len as usize).min(64 * 1024);
+                if count == 0 {
+                    return (0, 0, 0);
+                }
+                if !user::writable(buf, count as u64) {
+                    return (INVALID, 0, 0);
+                }
+                let zeros = [0; 4096];
+                let mut done = 0;
+                while done < count {
+                    let step = (count - done).min(zeros.len());
+                    assert!(user::write_bytes(buf + done as u64, &zeros[..step]));
+                    done += step;
+                }
+                (count as u64, 0, 0)
+            }
+            Kind::Device(device) => {
                 if len < 8 {
                     return (INVALID, 0, 0);
                 }
-                let Some(event) = input::take(*mouse) else {
+                let Some(event) = input::take(*device == Device::Mouse) else {
                     return (AGAIN, 0, 0);
                 };
                 // One fixed 8-byte record: kind 1 = key (code u16 LE,
@@ -322,6 +359,46 @@ impl Files {
                 *offset += count;
                 (count as u64, 0, 0)
             }
+        }
+    }
+    fn write(&mut self, fd: u64, buf: u64, len: u64) -> (u64, u64, u64) {
+        let Some(kind) = self.slot(fd) else {
+            return (BAD_FD, 0, 0);
+        };
+        match kind {
+            Kind::Dir { .. } => (IS_DIRECTORY, 0, 0),
+            Kind::File { .. } => (READ_ONLY, 0, 0),
+            Kind::Ipc { .. } => (INVALID, 0, 0),
+            // Input devices are read-only; the sink devices discard
+            // the bytes after the range is validated readable.
+            Kind::Device(Device::Mouse | Device::Keyboard) => (DENIED, 0, 0),
+            Kind::Device(Device::Null | Device::Zero) => {
+                let count = len.min(64 * 1024);
+                if user::readable(buf, count) {
+                    (count, 0, 0)
+                } else {
+                    (INVALID, 0, 0)
+                }
+            }
+        }
+    }
+    fn ioctl(&mut self, fd: u64, request: u64, _arg: u64) -> (u64, u64, u64) {
+        let Some(kind) = self.slot(fd) else {
+            return (BAD_FD, 0, 0);
+        };
+        // IOCTL_INFO is the generic request every fd answers, the
+        // same kind and size FILE_INFO reports. Device classes add
+        // their own numbered requests here as they appear (an audio
+        // format negotiation, for example); anything else is
+        // INVALID rather than silently ignored.
+        if request != IOCTL_INFO {
+            return (INVALID, 0, 0);
+        }
+        match kind {
+            Kind::File { data, .. } => (0, FILE_KIND_FILE, data.len() as u64),
+            Kind::Dir { .. } => (0, FILE_KIND_DIR, 0),
+            Kind::Device(_) => (0, FILE_KIND_DEVICE, 0),
+            Kind::Ipc { .. } => (0, FILE_KIND_IPC, 0),
         }
     }
     fn dir_read(&mut self, fd: u64, buf: u64, len: u64) -> (u64, u64, u64) {
@@ -372,7 +449,11 @@ fn is_dir(path: &[u8]) -> bool {
 fn child(dir: &[u8], n: usize) -> Option<(&'static [u8], u64, u64)> {
     let virtuals: &[(&[u8], u64)] = match dir {
         b"" => &[(b"dev", FILE_KIND_DIR)],
-        b"dev" => &[(b"input", FILE_KIND_DIR)],
+        b"dev" => &[
+            (b"input", FILE_KIND_DIR),
+            (b"null", FILE_KIND_DEVICE),
+            (b"zero", FILE_KIND_DEVICE),
+        ],
         b"dev/input" => &[
             (b"mouse", FILE_KIND_DEVICE),
             (b"keyboard", FILE_KIND_DEVICE),

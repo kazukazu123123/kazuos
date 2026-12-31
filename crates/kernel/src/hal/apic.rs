@@ -11,6 +11,9 @@ use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use kazuos_boot_protocol::PAGE;
 
 static BASE: AtomicU64 = AtomicU64::new(0);
+// Kept after init so a KDM driver claim can route or mask an IRQ
+// long after boot; the MADT facts do not change at runtime.
+static PLATFORM: crate::bsp::Cell<Option<Platform>> = crate::bsp::Cell::new(None);
 const MASK: u32 = 1 << 16;
 
 fn map(base: u64, pt: &mut Tables, frames: &mut Frames) {
@@ -38,6 +41,43 @@ pub fn eoi() {
     write(0xb0, 0)
 }
 
+pub fn route_irq(irq: u8, vector: u8) -> Result<(), &'static str> {
+    PLATFORM.with(|platform| match platform {
+        Some(p) => route(p, irq, vector),
+        None => Err("APIC not initialized"),
+    })
+}
+// Mask one IRQ input again, for KDM claim release. The vector
+// stays programmed; a later claim routes it afresh.
+pub fn mask_irq(irq: u8) {
+    PLATFORM.with(|platform| {
+        let Some(p) = platform else { return };
+        let (_, gsi, _) =
+            p.overrides
+                .iter()
+                .copied()
+                .find(|t| t.0 == irq)
+                .unwrap_or((irq, irq.into(), 0));
+        for &(base, start) in &p.io {
+            let Some(pin) = gsi.checked_sub(start) else {
+                continue;
+            };
+            let select = mmio(base.into(), 0);
+            let window = mmio(base.into(), 16);
+            // The BSP exclusively owns the selector/window pair
+            // with IRQs masked, as in route.
+            unsafe {
+                select.write_volatile(1);
+                if pin > (window.read_volatile() >> 16) & 255 {
+                    continue;
+                }
+                select.write_volatile(0x10 + pin * 2);
+                window.write_volatile(window.read_volatile() | MASK);
+            }
+            return;
+        }
+    })
+}
 pub fn route(p: &Platform, irq: u8, vector: u8) -> Result<(), &'static str> {
     assert!(!arch::interrupts::are_enabled());
     let (_, gsi, flags) =
@@ -90,6 +130,7 @@ pub fn init(p: &Platform, pt: &mut Tables, frames: &mut Frames) {
     }
     map(p.lapic, pt, frames);
     BASE.store(p.lapic, Relaxed);
+    PLATFORM.with(|platform| *platform = Some(p.clone()));
     write(0x80, 0);
     write(0x320, MASK);
     write(0x350, MASK);

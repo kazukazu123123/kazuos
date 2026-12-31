@@ -13,6 +13,7 @@ mod hal;
 mod input;
 mod interrupt;
 mod ipc;
+mod kdm;
 mod memory;
 mod process;
 mod scheduler;

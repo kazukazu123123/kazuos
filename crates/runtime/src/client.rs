@@ -1,4 +1,4 @@
-use super::{call, exit, grant, ipc_create, ipc_open, ipc_receive, ipc_send};
+use super::{call, call3, exit, grant, ipc_create, ipc_open, ipc_receive, ipc_send};
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use kazuos_abi::*;
 use kazuos_gui::{
@@ -84,6 +84,8 @@ pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {
     assert_eq!(call(APP_LAUNCH, 0, 0).0, DENIED);
     assert_eq!(call(APP_TERMINATE, 0, 0).0, DENIED);
     assert_eq!(call(SURFACE_RESIZE, 0, 0).0, DENIED);
+    // Window apps are not driver modules and claim no hardware.
+    assert_eq!(call3(KDM_CLAIM, KDM_PORTS, 0x70, 2).0, DENIED);
     if index != TASKMGR {
         assert_eq!(call(GET_PROCESS_INFO, 0, 0).0, DENIED);
     }

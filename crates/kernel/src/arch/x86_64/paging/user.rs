@@ -1,9 +1,9 @@
-use super::{ADDRESS, Frames, PAGE, PRESENT, RO, RW, RX, Tables, W, current_root};
+use super::{ADDRESS, DEVICE, Frames, PAGE, PRESENT, RO, RW, RX, Tables, W, current_root};
 use crate::bsp::Cell;
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 use kazuos_abi::{
-    HEAP_BASE, HEAP_END, INVALID, OUT_OF_MEMORY, SHARED_BASE, SHARED_END, SURFACE_MAX_PAGES,
-    SURFACE_STRIDE,
+    HEAP_BASE, HEAP_END, INVALID, KDM_MMIO_BASE, KDM_MMIO_END, OUT_OF_MEMORY, SHARED_BASE,
+    SHARED_END, SURFACE_MAX_PAGES, SURFACE_STRIDE,
 };
 
 pub const BASE: u64 = 0x4000_0000_0000;
@@ -75,6 +75,33 @@ pub fn write_bytes(start: u64, data: &[u8]) -> bool {
         unsafe { (p as *mut u8).write_volatile(*byte) };
     }
     true
+}
+// Validate a user range without copying: every page present and
+// user, and writable when `write` is set. FILE_WRITE checks its
+// source this way before a device consumes it, and /dev/zero
+// checks its sink before the first zero lands.
+fn range_ok(start: u64, len: u64, write: bool) -> bool {
+    let Some(end) = start.checked_add(len) else {
+        return false;
+    };
+    if start < BASE || end > BASE + (512 << 30) {
+        return false;
+    }
+    let mut addr = start;
+    while addr < end {
+        match user_page(addr) {
+            Some(entry) if !write || entry & W != 0 => {}
+            _ => return false,
+        }
+        addr = (addr & !(PAGE - 1)) + PAGE;
+    }
+    true
+}
+pub fn readable(start: u64, len: u64) -> bool {
+    range_ok(start, len, false)
+}
+pub fn writable(start: u64, len: u64) -> bool {
+    range_ok(start, len, true)
 }
 // Surface grants, keyed by address space root and window ID. The Space
 // objects stay with the boot task, so the syscall path resolves a grant
@@ -183,6 +210,15 @@ fn map_heap_page(
     va: u64,
     physical: u64,
 ) -> Result<(), u64> {
+    map_page(space, frames, va, physical, RW)
+}
+fn map_page(
+    space: &mut HeapSpace,
+    frames: &mut Frames,
+    va: u64,
+    physical: u64,
+    flags: u64,
+) -> Result<(), u64> {
     let dir = heap_dir(space, frames, va)?;
     // Tables are supervisor-owned, and user code cannot edit them.
     unsafe {
@@ -198,7 +234,7 @@ fn map_heap_page(
         if leaf.read_volatile() != 0 {
             return Err(INVALID);
         }
-        leaf.write_volatile(physical | PRESENT | U | RW);
+        leaf.write_volatile(physical | PRESENT | U | flags);
     }
     invlpg(va);
     Ok(())
@@ -343,6 +379,99 @@ fn reclaim_heap(root: u64, frames: &mut Frames) {
     }
     for table in space.tables {
         frames.free(table).expect("heap table reclaim");
+    }
+}
+
+// KDM MMIO mappings, keyed by address space root like the heap.
+// The tracked frames are the device physical pages: they are
+// borrowed, never returned to Frames. Only the leaf tables the
+// mapping created are kernel frames, reclaimed at release.
+static DEVICES: Cell<BTreeMap<u64, HeapSpace>> = Cell::new(BTreeMap::new());
+
+// Map a claimed device range UC+RW+NX into the calling driver at
+// a first-fit address in the KDM MMIO region.
+pub fn mmio_map(physical: u64, pages: u64) -> Result<u64, u64> {
+    if pages == 0 || pages > (KDM_MMIO_END - KDM_MMIO_BASE) / PAGE {
+        return Err(INVALID);
+    }
+    if (crate::memory::heap::free() as u64) < pages.saturating_mul(16).saturating_add(64 * 1024) {
+        return Err(OUT_OF_MEMORY);
+    }
+    let root = current_root();
+    DEVICES.with(|devices| {
+        let space = devices.entry(root).or_insert_with(|| HeapSpace {
+            allocs: Vec::new(),
+            tables: Vec::new(),
+        });
+        let mut va = KDM_MMIO_BASE;
+        let mut sorted: Vec<(u64, u64)> = space
+            .allocs
+            .iter()
+            .map(|a| (a.va, a.frames.len() as u64))
+            .collect();
+        sorted.sort_unstable();
+        for (at, count) in sorted {
+            if va + pages * PAGE <= at {
+                break;
+            }
+            va = va.max(at + count * PAGE);
+        }
+        if va + pages * PAGE > KDM_MMIO_END {
+            return Err(OUT_OF_MEMORY);
+        }
+        let (_tables, frames) = unsafe { super::take() };
+        let mut mapped = 0;
+        let result = (|| {
+            for i in 0..pages {
+                map_page(space, frames, va + i * PAGE, physical + i * PAGE, DEVICE)?;
+                mapped += 1;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result {
+            for i in 0..mapped {
+                let at = va + i * PAGE;
+                if let Some(leaf) = heap_leaf(at) {
+                    unsafe { leaf.write_volatile(0) }
+                    invlpg(at);
+                }
+            }
+            return Err(e);
+        }
+        space.allocs.push(HeapAlloc {
+            va,
+            frames: (0..pages).map(|i| physical + i * PAGE).collect(),
+        });
+        Ok(va)
+    })
+}
+// Unmap one exact MMIO mapping of the caller. The device pages
+// themselves are not freed; only the translation goes away.
+pub fn mmio_unmap(va: u64, pages: u64) -> Result<(), u64> {
+    let root = current_root();
+    DEVICES.with(|devices| {
+        let space = devices.get_mut(&root).ok_or(INVALID)?;
+        let pos = space
+            .allocs
+            .iter()
+            .position(|a| a.va == va && a.frames.len() as u64 == pages)
+            .ok_or(INVALID)?;
+        space.allocs.swap_remove(pos);
+        for i in 0..pages {
+            let at = va + i * PAGE;
+            let leaf = heap_leaf(at).expect("tracked device mapping");
+            unsafe { leaf.write_volatile(0) }
+            invlpg(at);
+        }
+        Ok(())
+    })
+}
+fn reclaim_device(root: u64, frames: &mut Frames) {
+    let Some(space) = DEVICES.with(|devices| devices.remove(&root)) else {
+        return;
+    };
+    for table in space.tables {
+        frames.free(table).expect("device table reclaim");
     }
 }
 
@@ -761,6 +890,7 @@ impl Space {
             // Dynamic heap pages are reclaimed here, whether the process
             // freed them itself or not.
             reclaim_heap(root, frames);
+            reclaim_device(root, frames);
             GRANTS.with(|grants| grants.retain(|(r, _), _| *r != root));
         }
         // Reap after join; only the last address space returns the shared frames.

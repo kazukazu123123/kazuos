@@ -315,6 +315,7 @@ pub fn wait_event(ns: u64) {
     RUN.with(|s| {
         let task = &mut s.slots[s.current];
         if !task.files.ipc_pending()
+            && !crate::kdm::pending(task.pid)
             && !(task.pid == kazuos_abi::DESKTOP && crate::input::front().is_some())
         {
             task.state = State::Event(time::now_ns().saturating_add(ns));
@@ -388,6 +389,9 @@ pub fn terminate(status: u64) {
         t.files.clear();
         s.current
     });
+    // Hardware claims die with the process, while its CR3 is
+    // still active so MMIO mappings can be unmapped.
+    crate::kdm::release_all(pid(), true);
     wake(id);
     match pid() {
         kazuos_abi::DESKTOP => crate::process::desktop_exited(),
@@ -409,6 +413,10 @@ pub fn join(thread: Thread) -> u64 {
         while !RUN.with(|s| s.slots[thread.0].state == State::Done) {
             park(thread.0)
         }
+        // A forced stop never ran terminate, so release its
+        // claims here; its MMIO mappings die with the space.
+        let pid = RUN.with(|s| s.slots[thread.0].pid);
+        crate::kdm::release_all(pid, false);
         RUN.with(|s| core::mem::replace(&mut s.slots[thread.0], Task::empty()).status)
     })
 }
