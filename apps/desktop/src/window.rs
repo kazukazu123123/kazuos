@@ -211,10 +211,17 @@ impl Window {
         // it and drop the pending refresh.
         (0..self.len).any(|i| paint_size(self.queue[(self.head + i) % QUEUE]) == Some(size))
     }
+    fn maximized(&self) -> bool {
+        self.restore.is_some()
+    }
     // Left, top and bottom frame insets for the current style.
+    // A maximized window is frameless: the client area runs to
+    // the screen edges and only the titlebar strip remains.
     fn insets(&self) -> (i32, i32, i32) {
         if self.style.borderless {
             (0, 0, 0)
+        } else if self.maximized() {
+            (0, if self.style.titlebar { TITLE } else { 0 }, 0)
         } else if self.style.titlebar {
             (BORDER, TITLE, BORDER)
         } else {
@@ -338,6 +345,13 @@ pub struct Manager {
     hover_btn: Option<(usize, u64)>,
     armed_btn: Option<(usize, u64)>,
     pressed_btn: Option<(usize, u64)>,
+    // Taskbar Start button state. It is a plain button outside
+    // the window list: hover and press only, never lit by the
+    // launcher window's focus. The toggle fires on release over
+    // the button, like the titlebar buttons.
+    start_hover: bool,
+    armed_start: bool,
+    start_pressed: bool,
     // How long a closing window may take to exit itself before
     // it is force-terminated. Selftests shorten it.
     close_grace_ns: u64,
@@ -366,6 +380,9 @@ impl Manager {
             hover_btn: None,
             armed_btn: None,
             pressed_btn: None,
+            start_hover: false,
+            armed_start: false,
+            start_pressed: false,
             close_grace_ns: 5_000_000_000,
             drag: None,
             capture: None,
@@ -859,15 +876,20 @@ impl Manager {
         true
     }
     fn toggle_maximize(&mut self, i: usize) {
+        // Flip the maximized flag before set_bounds, so the
+        // frameless insets apply to the size it computes. A
+        // failed resize puts the flag back.
         if let Some(restore) = self.win(i).unwrap().restore {
-            if self.set_bounds(i, restore) {
-                self.win_mut(i).unwrap().restore = None;
+            self.win_mut(i).unwrap().restore = None;
+            if !self.set_bounds(i, restore) {
+                self.win_mut(i).unwrap().restore = Some(restore);
             }
         } else {
             let old = self.bounds(i);
             let full = Rect(0, 0, self.screen.0, self.screen.1 - TASKBAR);
-            if self.set_bounds(i, full) {
-                self.win_mut(i).unwrap().restore = Some(old);
+            self.win_mut(i).unwrap().restore = Some(old);
+            if !self.set_bounds(i, full) {
+                self.win_mut(i).unwrap().restore = None;
             }
         }
     }
@@ -890,7 +912,10 @@ impl Manager {
             // A pager click changes the buttons without a focus change.
             self.invalidate_taskbar();
             match self.tasks.click(x, y) {
-                Some(START) => self.toggle_launcher(),
+                Some(START) => {
+                    self.armed_start = true;
+                    self.start_pressed = true;
+                }
                 Some(i) if self.focus == Some(i) => self.hide(i, false),
                 Some(i) => self.raise(i),
                 None => self.set_focus(None),
@@ -920,9 +945,9 @@ impl Manager {
             self.armed_btn = Some((i, which));
             self.pressed_btn = Some((i, which));
             self.invalidate_id(i);
-        } else if style.resizable && edge_at(r, x, y) != 0 {
+        } else if style.resizable && !win.maximized() && edge_at(r, x, y) != 0 {
             self.drag = Some(Drag::Resize(i, edge_at(r, x, y), r, x, y))
-        } else if style.movable && !client.contains(x, y) {
+        } else if style.movable && !win.maximized() && !client.contains(x, y) {
             // Dragging starts from the frame: titlebar or border. A
             // borderless window has no frame, so it cannot be dragged
             // this way even when movable.
@@ -967,6 +992,23 @@ impl Manager {
             self.right_press(s)
         }
         let (x, y) = (s.x, s.y);
+        if self.armed_start {
+            let over = self.tasks.start_contains(x, y);
+            if down {
+                if self.start_pressed != over {
+                    self.start_pressed = over;
+                    self.invalidate_taskbar();
+                }
+                return true;
+            }
+            self.armed_start = false;
+            self.start_pressed = false;
+            self.invalidate_taskbar();
+            if over {
+                self.toggle_launcher();
+            }
+            return true;
+        }
         if let Some(armed) = self.armed_btn {
             if down {
                 let pressed = (self.titlebar_button(x, y) == Some(armed)).then_some(armed);
@@ -1061,6 +1103,13 @@ impl Manager {
                     }
                     self.hover_btn = btn_hover;
                 }
+                // Start button hover, independent of any window
+                // focus. Leaving it clears the highlight.
+                let start_hover = self.tasks.start_contains(x, y);
+                if self.start_hover != start_hover {
+                    self.start_hover = start_hover;
+                    self.invalidate_taskbar();
+                }
                 // Hover cursor: resize arrows on the edges of a
                 // resizable window. A movable frame keeps the
                 // normal arrow.
@@ -1074,7 +1123,7 @@ impl Manager {
                 {
                     let win = self.win(i).unwrap();
                     let r = self.bounds(i);
-                    if win.style.resizable && edge_at(r, x, y) != 0 {
+                    if win.style.resizable && !win.maximized() && edge_at(r, x, y) != 0 {
                         cursor = cursor_for(edge_at(r, x, y));
                     }
                 }
@@ -1288,13 +1337,19 @@ impl Manager {
                     self.hover_btn.filter(|&(id, _)| id == i).map(|(_, b)| b),
                     self.pressed_btn.filter(|&(id, _)| id == i).map(|(_, b)| b),
                     w.closing_deadline.is_some(),
+                    w.maximized(),
                 );
             }
             w.draw(&mut c, r)
         }
         if taskbar {
-            self.tasks
-                .draw(&mut c, self.focus, self.launcher_id(), |i| self.label(i));
+            self.tasks.draw(
+                &mut c,
+                self.focus,
+                self.start_hover,
+                self.start_pressed,
+                |i| self.label(i),
+            );
             s.mark_taskbar_fresh();
         }
     }

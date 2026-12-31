@@ -131,6 +131,17 @@ impl Manager {
         let launcher_id = self.id_of(LAUNCHER_APP);
         assert_eq!(self.focus, Some(launcher_id));
         self.check_label(launcher_id, 24, 17, "Notes", INK, 0xc8c8c8);
+        // Start is a plain button outside the window list: the
+        // focused launcher does not light it, pressing it only
+        // arms it, and releasing off it cancels the toggle.
+        assert!(!self.start_hover && !self.start_pressed);
+        self.move_to(s, 20, bar, 1);
+        assert!(self.armed_start && self.start_pressed);
+        assert!(self.win(launcher_id).is_some());
+        self.move_to(s, 400, bar, 1);
+        assert!(!self.start_pressed);
+        self.move_to(s, 400, bar, 0);
+        assert!(!self.armed_start && self.win(launcher_id).is_some());
         // Single-instance, like Task Manager.
         assert_eq!(
             call(APP_LAUNCH, self.next_id as u64, LAUNCHER_APP as u64).0,
@@ -224,6 +235,18 @@ impl Manager {
             self.bounds(calc_id),
             Rect(0, 0, s.w as i32, s.h as i32 - TASKBAR)
         );
+        // Maximized is frameless: the client area runs to the
+        // screen edges under the titlebar, and the edges offer
+        // no resize cursor or drag.
+        assert_eq!(
+            self.win(calc_id).unwrap().size,
+            (s.w as i32, s.h as i32 - TASKBAR - TITLE)
+        );
+        self.move_to(s, 1, TITLE + 50, 0);
+        assert!(s.cursor == Cursor::Normal);
+        self.move_to(s, 1, TITLE + 50, 1);
+        assert!(self.drag.is_none());
+        self.move_to(s, 1, TITLE + 50, 0);
         let max_btn = shell::button_rect(self.bounds(calc_id), WND_BTN_ALL, WND_BTN_MAX).unwrap();
         self.click(s, max_btn.0 + 5, max_btn.1 + 5);
         self.start();

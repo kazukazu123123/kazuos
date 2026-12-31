@@ -34,6 +34,8 @@ pub fn button_rect(Rect(x, y, w, _): Rect, buttons: u64, which: u64) -> Option<R
         .skip(1)
         .filter(|&&b| buttons & b != 0)
         .count() as i32;
+    // Buttons keep BORDER padding from the right edge whether
+    // or not the window is maximized and frameless.
     Some(Rect(
         x + w - BORDER - CLOSE - right_of * (CLOSE + BTN_GAP),
         y + (TITLE - CLOSE) / 2,
@@ -57,9 +59,14 @@ pub fn frame(
     hover: Option<u64>,
     pressed: Option<u64>,
     closing: bool,
+    maximized: bool,
 ) {
     let Rect(x, y, w, _) = r;
-    c.rect(r, if active { 0x3a6ab8 } else { 0x444e5e });
+    // A maximized window is frameless: no border around the
+    // client area, only the titlebar strip at the top.
+    if !maximized {
+        c.rect(r, if active { 0x3a6ab8 } else { 0x444e5e });
+    }
     if !titlebar {
         return;
     }
@@ -106,6 +113,16 @@ pub fn frame(
         let shift = i32::from(pressed == Some(which));
         match which {
             WND_BTN_MIN => c.rect(Rect(b.0 + 4 + shift, b.1 + CLOSE - 6 + shift, 10, 2), WHITE),
+            WND_BTN_MAX if maximized => {
+                // Restore glyph: two overlapping squares, the
+                // back one peeking out at the top right.
+                let back = Rect(b.0 + 7 + shift, b.1 + 3 + shift, 8, 8);
+                c.rect(back, WHITE);
+                c.rect(Rect(back.0 + 2, back.1 + 2, 4, 4), shade);
+                let front = Rect(b.0 + 3 + shift, b.1 + 7 + shift, 8, 8);
+                c.rect(front, WHITE);
+                c.rect(Rect(front.0 + 2, front.1 + 2, 4, 4), shade);
+            }
             WND_BTN_MAX => {
                 let g = Rect(b.0 + 4 + shift, b.1 + 4 + shift, 10, 10);
                 c.rect(g, WHITE);
@@ -269,6 +286,9 @@ impl Tasks {
     fn start_rect(&self) -> Rect {
         Rect(PAD, self.top + 5, SLOT - 4, TASKBAR - 10)
     }
+    pub fn start_contains(&self, x: i32, y: i32) -> bool {
+        self.start_rect().contains(x, y)
+    }
     pub fn click(&mut self, x: i32, y: i32) -> Option<usize> {
         if self.start_rect().contains(x, y) {
             return Some(START);
@@ -285,32 +305,33 @@ impl Tasks {
             .find(|(_, r)| r.contains(x, y))
             .map(|(id, _)| id)
     }
+    // Layout: [Start] [window list] [space filler] [pager]
+    // [uptime]. Start sits outside the window list as a plain
+    // button: it only reacts to hover and press, and never
+    // lights up with the launcher window's focus.
     pub fn draw(
         &self,
         c: &mut Canvas,
         focus: Option<usize>,
-        launcher: Option<usize>,
+        start_hover: bool,
+        start_pressed: bool,
         title: impl Fn(usize) -> Label<32>,
     ) {
         glass(c);
-        // The Start button opens the launcher process, or closes
-        // it when it is already open. It lights while the
-        // launcher window has focus.
         let start = self.start_rect();
-        if focus.is_some() && focus == launcher {
-            c.glass(start, 0, 0x4c8ce0, 150);
-            c.rect(Rect(start.0, start.1 + start.3 - 2, start.2, 2), 0x80b4ff);
+        let (shade, alpha, fg) = if start_pressed {
+            (0x2c3644, 130, WHITE)
+        } else if start_hover {
+            (0x4a5a70, 100, WHITE)
         } else {
-            c.glass(start, 0, 0x384456, 70);
-        }
+            (0x384456, 70, 0xc6d0dc)
+        };
+        c.glass(start, 0, shade, alpha);
+        let shift = i32::from(start_pressed);
         c.text(
-            start.0 + 6,
-            start.1 + (start.3 - GLYPH_H) / 2,
-            if focus.is_some() && focus == launcher {
-                WHITE
-            } else {
-                0xc6d0dc
-            },
+            start.0 + 6 + shift,
+            start.1 + (start.3 - GLYPH_H) / 2 + shift,
+            fg,
             "KazuOS",
         );
         for (id, r) in self.buttons() {
