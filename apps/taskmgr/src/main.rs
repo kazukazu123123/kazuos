@@ -13,6 +13,17 @@ const ROW: i32 = 16;
 const FG: u32 = 0xe6ebf0;
 const DIM: u32 = 0x96a5b4;
 const BAR_W: i32 = 10;
+// Column x positions. The font advance is 8 px, so each header gets
+// at least a two character gap before the next column starts. The
+// widest header, "Memory (KiB)", is 12 characters (96 px) and ends
+// 16 px before the CPU % column. Headers and values share these
+// positions so they stay aligned at any window width.
+const COL_PID: i32 = 12;
+const COL_MEMORY: i32 = 64;
+const COL_CPU: i32 = 176;
+const COL_TICKS: i32 = 232;
+const COL_IMAGE: i32 = 320;
+const COL_PROTECTED: i32 = 424;
 // CPU ticks are ACPI PM timer counts at this rate. Percent is the tick
 // delta over a sampling window divided by the elapsed wall time in
 // ticks, so idle time is included in the denominator.
@@ -205,11 +216,11 @@ impl Manager {
         self.scroll = self.scroll.min(self.max_scroll(c));
         c.fill(0x161c26);
         for (x, s) in [
-            (12, "PID"),
-            (76, "Memory (KiB)"),
-            (172, "CPU %"),
-            (228, "CPU ticks"),
-            (316, "Image"),
+            (COL_PID, "PID"),
+            (COL_MEMORY, "Memory (KiB)"),
+            (COL_CPU, "CPU %"),
+            (COL_TICKS, "CPU ticks"),
+            (COL_IMAGE, "Image"),
         ] {
             c.text(x, 18, FG, s);
         }
@@ -227,21 +238,25 @@ impl Manager {
             if Some(p.pid) == self.selected {
                 c.rect(Rect(8, y, c.w - 16 - BAR_W - 4, ROW), 0x2d4b69);
             }
-            for (x, v) in [(12, p.pid), (76, p.memory / 1024), (228, p.ticks)] {
+            for (x, v) in [
+                (COL_PID, p.pid),
+                (COL_MEMORY, p.memory / 1024),
+                (COL_TICKS, p.ticks),
+            ] {
                 let label = Label::<24>::format(format_args!("{}", v));
-                c.text(x, y + 1, if x == 12 { FG } else { DIM }, label.text());
+                c.text(x, y + 1, if x == COL_PID { FG } else { DIM }, label.text());
             }
             match p.cpu {
                 Some(tenths) => {
                     let label =
                         Label::<16>::format(format_args!("{}.{}", tenths / 10, tenths % 10));
-                    c.text(172, y + 1, DIM, label.text());
+                    c.text(COL_CPU, y + 1, DIM, label.text());
                 }
-                None => c.text(172, y + 1, DIM, "-"),
+                None => c.text(COL_CPU, y + 1, DIM, "-"),
             }
-            c.text(316, y + 1, FG, p.name);
+            c.text(COL_IMAGE, y + 1, FG, p.name);
             if p.protected {
-                c.text(448, y + 1, DIM, "Protected")
+                c.text(COL_PROTECTED, y + 1, DIM, "Protected")
             }
         }
         if self.rows.len() > visible {
