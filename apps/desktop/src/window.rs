@@ -1016,13 +1016,16 @@ impl Manager {
             // right-click menu.
             self.last_title_click = None;
             self.toggle_maximize(i);
-        } else if style.movable && !win.maximized() && !client.contains(x, y) {
-            // Dragging starts from the frame: titlebar or border. A
-            // borderless window has no frame, so it cannot be dragged
-            // this way even when movable.
-            if style.titlebar && !style.borderless && y < r.1 + TITLE {
-                self.last_title_click = Some((i, x, y, crate::now()));
-            }
+        } else if style.movable
+            && !win.maximized()
+            && style.titlebar
+            && !style.borderless
+            && y < r.1 + TITLE
+        {
+            // Move drags start only on the titlebar. The border
+            // is resize-only, and a borderless or titlebar-less
+            // window cannot be dragged even when movable.
+            self.last_title_click = Some((i, x, y, crate::now()));
             self.drag = Some(Drag::Move(i, x - r.0, y - r.1))
         } else if client.contains(x, y) {
             self.capture = Some(i);

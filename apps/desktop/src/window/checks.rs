@@ -336,6 +336,29 @@ impl Manager {
         self.click(s, 60, 14);
         self.start();
         assert_eq!(self.bounds(calc_id), before);
+        // Move drags start only on the titlebar: pressing the
+        // bottom border of a non-resizable window starts no
+        // drag and moving does not shift the window, while a
+        // titlebar press drags it and back.
+        self.win_mut(calc_id).unwrap().style.resizable = false;
+        self.move_to(s, before.0 + 60, before.1 + before.3 - 2, 1);
+        assert!(self.drag.is_none());
+        self.move_to(s, before.0 + 80, before.1 + before.3 + 8, 1);
+        self.move_to(s, before.0 + 80, before.1 + before.3 + 8, 0);
+        assert_eq!(self.bounds(calc_id), before);
+        self.win_mut(calc_id).unwrap().style.resizable = true;
+        self.move_to(s, before.0 + 60, before.1 + 14, 1);
+        assert!(matches!(self.drag, Some(Drag::Move(id, ..)) if id == calc_id));
+        self.move_to(s, before.0 + 80, before.1 + 24, 1);
+        self.move_to(s, before.0 + 80, before.1 + 24, 0);
+        assert_eq!(
+            self.bounds(calc_id),
+            Rect(before.0 + 20, before.1 + 10, before.2, before.3)
+        );
+        self.move_to(s, before.0 + 80, before.1 + 24, 1);
+        self.move_to(s, before.0 + 60, before.1 + 14, 1);
+        self.move_to(s, before.0 + 60, before.1 + 14, 0);
+        assert_eq!(self.bounds(calc_id), before);
         // Titlebar right-click menu: Minimize is item 1.
         self.move_to(s, before.0 + 60, before.1 + 14, BUTTON_RIGHT);
         self.move_to(s, before.0 + 60, before.1 + 14, 0);

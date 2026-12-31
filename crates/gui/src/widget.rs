@@ -88,16 +88,9 @@ pub(crate) fn draw_button(c: &mut Canvas, r: Rect, label: &str, state: State) {
         State::Disabled => (0x465466, 0x202938, 0x96a5b4),
     };
     c.framed(r, border, face);
-    // The pressed label shifts a pixel, like a physical
-    // button going down.
-    let shift = i32::from(state == State::Pressed);
-    c.text_ellipsized(
-        r.0 + 8 + shift,
-        r.1 + (r.3 - GLYPH_H) / 2 + shift,
-        text,
-        label,
-        r.2 - 16,
-    );
+    // The label stays put in every state; only the face
+    // color shows the press.
+    c.text_ellipsized(r.0 + 8, r.1 + (r.3 - GLYPH_H) / 2, text, label, r.2 - 16);
 }
 
 #[cfg(test)]
@@ -158,5 +151,17 @@ mod tests {
         assert_eq!(face(&b), 0x2d4b69 | OPAQUE);
         b.enabled = false;
         assert_eq!(face(&b), 0x202938 | OPAQUE);
+        // The label does not move when pressed: the first
+        // text-colored pixel sits at the same place.
+        let first_text = |b: &Button| {
+            let mut pixels = [0; 64 * 24];
+            b.draw(&mut Canvas::new(&mut pixels, 64, 24), r, "OK");
+            pixels.iter().position(|&p| p == 0xebf0f5 | OPAQUE)
+        };
+        let pressed = Button {
+            pressed: true,
+            ..Button::default()
+        };
+        assert_eq!(first_text(&pressed), first_text(&Button::default()));
     }
 }
