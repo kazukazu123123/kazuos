@@ -79,21 +79,21 @@ The user heap starts in a static 64 KiB BSS arena and grows through MEM_ALLOC in
 | 7 FILE_OPEN | RDI=path start, RSI=length. Opens a read-only initramfs file, a directory, or a /dev/input device (compositor only, else DENIED). On success RAX=fd (3 to 18, at most 16 per process); an invalid path or range returns INVALID, an unknown path NOT_FOUND, a full table TOO_MANY_FILES. Numbers 7 to 9 were DEVICE_OPEN/READ/CLOSE before /dev was unified into the file namespace and are reused, not left as holes |
 | 8 FILE_READ | RDI=fd, RSI=buffer, RDX=length. Copies file bytes and returns the count (0 at EOF, at most 64 KiB per call); a directory returns IS_DIRECTORY. A device returns one 8-byte input record (kind 1 = key: code u16 LE, down flag; kind 2 = mouse: dx, dy i16 LE, buttons), or AGAIN when empty. A closed fd returns BAD_FD |
 | 9 FILE_CLOSE | RDI=fd. Closes the handle; a closed fd returns BAD_FD. All fds are closed when the process exits |
-| 10 WAIT_EVENT | RDI=upper limit in ns. Returns on unread IPC, input (compositor only), or the deadline |
-| 11 INPUT_NEXT_FD | Compositor only. The fd corresponding to the queue head. AGAIN if empty |
-| 12 DISPLAY_MODE / 13 DISPLAY_PRESENT | Gets GOP dimensions, stride, and format / notifies that the first frame is complete. Screen transfer itself is Ring 3 |
-| 14 BOOT_CLOCK | The firmware clock at boot. The taskbar uptime uses MONOTONIC_NS |
-| 15 APP_LAUNCH | Desktop only. RDI=window ID (nonzero, desktop-chosen, never reused), RSI=app number. Returns the new PID; a zero or busy ID returns INVALID, a duplicate Task Manager ALREADY_RUNNING, exhausted frames or kernel heap OUT_OF_MEMORY, and other inability to start AGAIN. The launcher shows Out of memory for OUT_OF_MEMORY |
-| 16 APP_TERMINATE | Desktop only. RDI=window ID, RSI=target PID. Reclaims the process matching both and returns 0; a mismatch returns NO_PROCESS |
-| 17 GET_PROCESS_INFO | Desktop / taskmgr only. RDI=enumeration index (live processes counted in start order; past the end returns NO_PROCESS). RAX=PID, RDX low 32 bits are memory bytes and high 32 bits are the image number (0 to 3 are apps, 4 is desktop, 5 is init, 6 is idle), RCX=CPU ticks |
-| 18 START_SESSION | PID 1 only. Requests that the desktop start and waits until the session ends |
-| 19 LOG_WRITE | RDI=text start, RSI=length (at most 512 bytes, UTF-8). Writes `pid=<pid> <text>` to the serial log. An invalid range or encoding returns INVALID |
-| 20 MEM_ALLOC | RDI=page count. Maps that many zeroed private RW+NX pages in the heap region and returns the first address. A zero or over-region count returns INVALID, exhausted address space or frames OUT_OF_MEMORY |
-| 21 MEM_FREE | RDI=address, RSI=page count. Unmaps one exact MEM_ALLOC range of the caller and returns 0. Anything else returns INVALID and changes nothing |
-| 22 SURFACE_RESIZE | Desktop only. RDI=window ID, RSI=client width in the low 32 bits and height in the high 32 bits (at most 4096 by 4096, a kernel sanity cap; the compositor clamps windows to the screen). Grows the window surface at its existing address to back that size and returns 0; the surface never shrinks. An out-of-range size returns INVALID, an unknown window NO_PROCESS, and exhausted frames OUT_OF_MEMORY |
-| 23 MEMORY_INFO | Desktop / taskmgr only. Returns used physical frame bytes in RAX, free frame bytes in RDX and their sum, the usable RAM total, in RCX |
-| 24 DIR_READ | RDI=fd, RSI=name buffer, RDX=buffer length. Writes one entry name per call and returns its length, with the kind in RDX (0 file, 1 directory, 2 device) and the file size in RCX; 0 at the end. A non-directory returns NOT_DIRECTORY |
-| 25 FILE_INFO | RDI=fd. Returns 0 with the kind in RDX and the file size in RCX |
+| 10 DIR_READ | RDI=fd, RSI=name buffer, RDX=buffer length. Writes one entry name per call and returns its length, with the kind in RDX (0 file, 1 directory, 2 device) and the file size in RCX; 0 at the end. A non-directory returns NOT_DIRECTORY |
+| 11 FILE_INFO | RDI=fd. Returns 0 with the kind in RDX and the file size in RCX |
+| 12 WAIT_EVENT | RDI=upper limit in ns. Returns on unread IPC, input (compositor only), or the deadline |
+| 13 INPUT_NEXT_FD | Compositor only. The fd corresponding to the queue head. AGAIN if empty |
+| 14 DISPLAY_MODE / 15 DISPLAY_PRESENT | Gets GOP dimensions, stride, and format / notifies that the first frame is complete. Screen transfer itself is Ring 3 |
+| 16 BOOT_CLOCK | The firmware clock at boot. The taskbar uptime uses MONOTONIC_NS |
+| 17 APP_LAUNCH | Desktop only. RDI=window ID (nonzero, desktop-chosen, never reused), RSI=app number. Returns the new PID; a zero or busy ID returns INVALID, a duplicate Task Manager ALREADY_RUNNING, exhausted frames or kernel heap OUT_OF_MEMORY, and other inability to start AGAIN. The launcher shows Out of memory for OUT_OF_MEMORY |
+| 18 APP_TERMINATE | Desktop only. RDI=window ID, RSI=target PID. Reclaims the process matching both and returns 0; a mismatch returns NO_PROCESS |
+| 19 GET_PROCESS_INFO | Desktop / taskmgr only. RDI=enumeration index (live processes counted in start order; past the end returns NO_PROCESS). RAX=PID, RDX low 32 bits are memory bytes and high 32 bits are the image number (0 to 3 are apps, 4 is desktop, 5 is init, 6 is idle), RCX=CPU ticks |
+| 20 START_SESSION | PID 1 only. Requests that the desktop start and waits until the session ends |
+| 21 LOG_WRITE | RDI=text start, RSI=length (at most 512 bytes, UTF-8). Writes `pid=<pid> <text>` to the serial log. An invalid range or encoding returns INVALID |
+| 22 MEM_ALLOC | RDI=page count. Maps that many zeroed private RW+NX pages in the heap region and returns the first address. A zero or over-region count returns INVALID, exhausted address space or frames OUT_OF_MEMORY |
+| 23 MEM_FREE | RDI=address, RSI=page count. Unmaps one exact MEM_ALLOC range of the caller and returns 0. Anything else returns INVALID and changes nothing |
+| 24 SURFACE_RESIZE | Desktop only. RDI=window ID, RSI=client width in the low 32 bits and height in the high 32 bits (at most 4096 by 4096, a kernel sanity cap; the compositor clamps windows to the screen). Grows the window surface at its existing address to back that size and returns 0; the surface never shrinks. An out-of-range size returns INVALID, an unknown window NO_PROCESS, and exhausted frames OUT_OF_MEMORY |
+| 25 MEMORY_INFO | Desktop / taskmgr only. Returns used physical frame bytes in RAX, free frame bytes in RDX and their sum, the usable RAM total, in RCX |
 
 Sending and receiving each use a 16-entry FIFO; success is 0, empty or full is AGAIN, an invalid destination is NO_PROCESS, and an undefined number is UNKNOWN. At boot, two instances of the same Rust ELF (fixed PID 1 and 2) verify independent BSS and an IPC round trip 42 → 43. The boot exchange also uses a one-page shared region and verifies that access to an unpermitted grant and to raw input is denied. After verification, PID 2 and the shared page are reclaimed, and PID 1 waits for the session to end with START_SESSION. PID 0 is the actual idle thread and cannot be an IPC destination.
 

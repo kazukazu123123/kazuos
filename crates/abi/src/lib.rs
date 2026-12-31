@@ -12,8 +12,14 @@ pub const SURFACE_INFO: u64 = 6;
 pub const FILE_OPEN: u64 = 7;
 pub const FILE_READ: u64 = 8;
 pub const FILE_CLOSE: u64 = 9;
-pub const WAIT_EVENT: u64 = 10;
-pub const INPUT_NEXT_FD: u64 = 11;
+// DIR_READ: RDI=fd, RSI=name buffer, RDX=buffer length. Writes one
+// entry name per call and returns its length, with the kind in RDX
+// and the file size in RCX; 0 at the end of the directory.
+// FILE_INFO: RDI=fd. Returns 0 with the kind in RDX and size in RCX.
+pub const DIR_READ: u64 = 10;
+pub const FILE_INFO: u64 = 11;
+pub const WAIT_EVENT: u64 = 12;
+pub const INPUT_NEXT_FD: u64 = 13;
 pub const KEYBOARD: &str = "/dev/input/keyboard";
 pub const MOUSE: &str = "/dev/input/mouse";
 pub const BAD_FD: u64 = u64::MAX - 4;
@@ -22,9 +28,9 @@ pub const NOT_FOUND: u64 = u64::MAX - 6;
 pub const IDLE_PID: u64 = 0;
 pub const INIT_PID: u64 = 1;
 pub const DESKTOP: u64 = 10;
-pub const DISPLAY_MODE: u64 = 12;
-pub const DISPLAY_PRESENT: u64 = 13;
-pub const BOOT_CLOCK: u64 = 14;
+pub const DISPLAY_MODE: u64 = 14;
+pub const DISPLAY_PRESENT: u64 = 15;
+pub const BOOT_CLOCK: u64 = 16;
 pub const SCANOUT: u64 = 0x4000_0000_0000 + (258 << 30);
 pub const WORK: u64 = 0x4000_0000_0000 + (259 << 30);
 mod apps;
@@ -56,23 +62,17 @@ pub const TASKMGR: usize = 3;
 pub const DESKTOP_IMAGE: usize = 4;
 pub const INIT_IMAGE: usize = 5;
 pub const IDLE_IMAGE: usize = 6;
-pub const APP_LAUNCH: u64 = 15;
-pub const APP_TERMINATE: u64 = 16;
-pub const GET_PROCESS_INFO: u64 = 17;
-pub const START_SESSION: u64 = 18;
-pub const LOG_WRITE: u64 = 19;
-pub const MEM_ALLOC: u64 = 20;
-pub const MEM_FREE: u64 = 21;
-pub const SURFACE_RESIZE: u64 = 22;
+pub const APP_LAUNCH: u64 = 17;
+pub const APP_TERMINATE: u64 = 18;
+pub const GET_PROCESS_INFO: u64 = 19;
+pub const START_SESSION: u64 = 20;
+pub const LOG_WRITE: u64 = 21;
+pub const MEM_ALLOC: u64 = 22;
+pub const MEM_FREE: u64 = 23;
+pub const SURFACE_RESIZE: u64 = 24;
 // Desktop / taskmgr only. Returns used frame bytes in RAX, free frame
 // bytes in RDX and their sum, the usable RAM total, in RCX.
-pub const MEMORY_INFO: u64 = 23;
-// DIR_READ: RDI=fd, RSI=name buffer, RDX=buffer length. Writes one
-// entry name per call and returns its length, with the kind in RDX
-// and the file size in RCX; 0 at the end of the directory.
-// FILE_INFO: RDI=fd. Returns 0 with the kind in RDX and size in RCX.
-pub const DIR_READ: u64 = 24;
-pub const FILE_INFO: u64 = 25;
+pub const MEMORY_INFO: u64 = 25;
 pub const FILE_KIND_FILE: u64 = 0;
 pub const FILE_KIND_DIR: u64 = 1;
 pub const FILE_KIND_DEVICE: u64 = 2;
