@@ -179,6 +179,18 @@ pub fn spawn(entry: fn()) -> Option<Thread> {
 
 /// The process retains its private mappings until join completes.
 pub unsafe fn spawn_user(root: u64, entry: u64, user_stack: u64, pid: u64) -> Option<Thread> {
+    // The kernel stack pins its pages infallibly once the slot
+    // exists, so refuse before creating one when the frames for the
+    // stack and its page tables are not there. Callers turn the
+    // None into OUT_OF_MEMORY instead of panicking on pinned frames.
+    let stack_pages = STACK / PAGE + 8;
+    let available = interrupts::without_interrupts(|| {
+        let (_pt, frames) = unsafe { take_kernel() };
+        frames.stats().0 / PAGE >= stack_pages
+    });
+    if !available {
+        return None;
+    }
     let id = RUN.with(|s| {
         let id = s.slots.len();
         s.slots.push(EMPTY);

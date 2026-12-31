@@ -452,6 +452,11 @@ impl Manager {
         assert_eq!(self.info_of(original).0, original);
         let taskmgr_id = self.id_of(TASKMGR);
         self.hide(taskmgr_id, true);
+        // Memory exhaustion has its own code and message, distinct
+        // from the transient AGAIN the queues return.
+        assert_ne!(OUT_OF_MEMORY, AGAIN);
+        assert_eq!(launch_error(OUT_OF_MEMORY), "Out of memory");
+        assert_eq!(launch_error(AGAIN), "Cannot start application");
         // Open well past the old seven-client limit, the 33-window
         // desktop heap limit, and the 192 surface-slot layout limit:
         // two hundred client windows plus the task manager must all

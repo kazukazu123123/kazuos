@@ -2,7 +2,8 @@ use super::{ADDRESS, Frames, PAGE, PRESENT, RO, RW, RX, Tables, W, current_root}
 use crate::bsp::Cell;
 use alloc::{collections::BTreeMap, rc::Rc, vec::Vec};
 use kazuos_abi::{
-    AGAIN, HEAP_BASE, HEAP_END, INVALID, SHARED_BASE, SHARED_END, SURFACE_MAX_PAGES, SURFACE_STRIDE,
+    HEAP_BASE, HEAP_END, INVALID, OUT_OF_MEMORY, SHARED_BASE, SHARED_END, SURFACE_MAX_PAGES,
+    SURFACE_STRIDE,
 };
 
 pub const BASE: u64 = 0x4000_0000_0000;
@@ -123,7 +124,7 @@ fn heap_dir(space: &mut HeapSpace, frames: &mut Frames, va: u64) -> Result<*mut 
         let pdpt = (pdpt_entry & ADDRESS) as *mut u64;
         let at = pdpt.add(((va - BASE) >> 30) as usize);
         if at.read_volatile() == 0 {
-            let table = frames.alloc().ok_or(AGAIN)?;
+            let table = frames.alloc().ok_or(OUT_OF_MEMORY)?;
             space.tables.push(table);
             (table as *mut u8).write_bytes(0, PAGE as usize);
             at.write_volatile(table | PRESENT | U | W);
@@ -160,7 +161,7 @@ fn map_heap_page(
     // Tables are supervisor-owned, and user code cannot edit them.
     unsafe {
         if dir.read_volatile() == 0 {
-            let table = frames.alloc().ok_or(AGAIN)?;
+            let table = frames.alloc().ok_or(OUT_OF_MEMORY)?;
             space.tables.push(table);
             (table as *mut u8).write_bytes(0, PAGE as usize);
             dir.write_volatile(table | PRESENT | U | W);
@@ -183,6 +184,15 @@ pub fn mem_alloc(pages: u64) -> Result<u64, u64> {
     if pages == 0 || pages > (HEAP_END - HEAP_BASE) / PAGE {
         return Err(INVALID);
     }
+    // Each allocation retains kernel heap metadata (backing list,
+    // table list, map nodes). Refuse before allocating when the
+    // metadata plus a reserve for cleanup paths cannot fit, so a
+    // process looping MEM_ALLOC reports OUT_OF_MEMORY instead of
+    // exhausting the fixed kernel heap and panicking.
+    let metadata = pages.saturating_mul(16).saturating_add(64 * 1024);
+    if (crate::memory::heap::free() as u64) < metadata {
+        return Err(OUT_OF_MEMORY);
+    }
     let root = current_root();
     HEAPS.with(|heaps| {
         let space = heaps.entry(root).or_insert_with(|| HeapSpace {
@@ -195,7 +205,7 @@ pub fn mem_alloc(pages: u64) -> Result<u64, u64> {
         loop {
             let end = va + pages * PAGE;
             if end > HEAP_END {
-                return Err(AGAIN);
+                return Err(OUT_OF_MEMORY);
             }
             match space
                 .allocs
@@ -221,7 +231,7 @@ pub fn mem_alloc(pages: u64) -> Result<u64, u64> {
                     for page in backing {
                         frames.free(page).expect("heap rollback");
                     }
-                    return Err(AGAIN);
+                    return Err(OUT_OF_MEMORY);
                 }
             }
         }
@@ -503,7 +513,7 @@ impl Space {
             va = va.max(end);
         }
         if va + SURFACE_STRIDE > SHARED_END {
-            return Err("shared address space exhausted");
+            return Err("shared address space OOM");
         }
         let mut backing = Vec::new();
         for _ in 0..count {
@@ -596,6 +606,15 @@ impl Space {
             return Ok(0);
         }
         let added = count - old;
+        // The grown backing list is cloned into a fresh Rc, so the
+        // kernel heap transiently holds both lists. Refuse up front
+        // when heap or frames cannot cover the growth plus reserve,
+        // keeping the old surface instead of panicking.
+        if (crate::memory::heap::free() as u64) < 128 * 1024 + added * 32
+            || frames.stats().0 / PAGE < added + 256
+        {
+            return Err("shared buffer OOM");
+        }
         let mut fresh = Vec::new();
         for _ in 0..added {
             let Some(p) = frames.alloc() else {

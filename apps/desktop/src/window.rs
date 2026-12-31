@@ -14,6 +14,15 @@ const QUEUE: usize = 64;
 const EDGE: i32 = 6;
 const MIN_W: i32 = 160;
 const MIN_H: i32 = 100;
+// The launcher distinguishes memory exhaustion, where closing a
+// window helps, from other launch failures.
+fn launch_error(code: u64) -> &'static str {
+    if code == OUT_OF_MEMORY {
+        "Out of memory"
+    } else {
+        "Cannot start application"
+    }
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Style {
@@ -529,15 +538,22 @@ impl Manager {
         // it fallibly before launching, so memory pressure reports
         // the usual launch error instead of aborting the desktop.
         let mut snapshot = Vec::new();
-        if !prepare_snapshot(&mut snapshot, (w * h) as usize) {
-            self.error = Some("Cannot start application");
+        // Reserve the window, stacking and task slots up front too,
+        // so no infallible push after a successful launch can abort
+        // the desktop when its heap is exhausted.
+        if !prepare_snapshot(&mut snapshot, (w * h) as usize)
+            || self.windows.try_reserve(1).is_err()
+            || self.order.try_reserve(1).is_err()
+            || !self.tasks.reserve()
+        {
+            self.error = Some("Out of memory");
             self.invalidate_id(LAUNCHER);
             self.raise(LAUNCHER);
             return;
         }
         let pid = call(APP_LAUNCH, id as u64, app as u64).0;
         if !(DESKTOP + 1..=u32::MAX as u64).contains(&pid) {
-            self.error = Some("Cannot start application");
+            self.error = Some(launch_error(pid));
             self.invalidate_id(LAUNCHER);
             self.raise(LAUNCHER);
             return;

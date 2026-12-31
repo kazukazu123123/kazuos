@@ -34,6 +34,9 @@ pub fn init(pt: &mut Tables, frames: &mut Frames) {
 pub fn used() -> usize {
     crate::arch::interrupts::without_interrupts(|| HEAP.lock().used())
 }
+pub fn free() -> usize {
+    SIZE - used()
+}
 
 pub fn verify() {
     #[repr(align(4096))]

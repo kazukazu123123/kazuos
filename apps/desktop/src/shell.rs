@@ -185,6 +185,11 @@ impl Tasks {
     pub fn open(&mut self, i: usize) {
         self.ids.push(i);
     }
+    // Reserve room for one more task button before launching, so
+    // the push in open cannot abort the desktop on OOM.
+    pub fn reserve(&mut self) -> bool {
+        self.ids.try_reserve(1).is_ok()
+    }
     fn len(&self) -> usize {
         self.ids.len()
     }

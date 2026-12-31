@@ -1,12 +1,13 @@
 use super::*;
+use crate::memory::heap;
 use crate::{
     bsp::Cell,
     sync::{Guard, Mutex, Semaphore},
 };
 use alloc::vec::Vec;
 use kazuos_abi::{
-    AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, INVALID, NO_PROCESS, SIZES,
-    SURFACE_MAX_H, SURFACE_MAX_W, SURFACE_RESIZE, surface_pages,
+    AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, INVALID, NO_PROCESS,
+    OUT_OF_MEMORY, SIZES, SURFACE_MAX_H, SURFACE_MAX_W, SURFACE_RESIZE, surface_pages,
 };
 use kazuos_abi::{ALREADY_RUNNING, TASKMGR};
 
@@ -17,6 +18,30 @@ static READY: Semaphore = Semaphore::new(0);
 static REPLY: Semaphore = Semaphore::new(0);
 static REQUEST: Cell<Option<(u64, u64, u64)>> = Cell::new(None);
 static RESULT: Cell<u64> = Cell::new(0);
+
+// Launch headroom. One launch retains a few KiB of kernel heap per
+// process (page list, grant and directory map nodes, surface backing
+// list, scheduler and child slots) and transiently collects one
+// range per live window while placing the surface, about 6 KiB at
+// four hundred windows. Reserving 128 KiB keeps more than ten
+// launches of metadata, plus fragmentation slack, between the
+// pre-check and the heap alloc error handler, so exhaustion reports
+// OUT_OF_MEMORY instead of panicking. The frame reserve keeps
+// 1 MiB for the desktop, kernel stacks and page tables that a
+// launch estimate cannot see.
+const KERNEL_HEAP_RESERVE: usize = 128 * 1024;
+const FRAME_RESERVE_PAGES: u64 = 256;
+
+// Internal launch and resize failures carry a static reason for the
+// log. Memory exhaustion maps to its own code; anything else stays
+// AGAIN, the transient failure the desktop already reports.
+fn error_code(reason: &str) -> u64 {
+    if reason.contains("OOM") {
+        OUT_OF_MEMORY
+    } else {
+        AGAIN
+    }
+}
 
 pub fn request(op: u64, id: u64, arg: u64) -> u64 {
     if id == 0 {
@@ -82,18 +107,36 @@ impl Session<'_> {
         } else {
             None
         };
-        if self.children.iter().any(|c| c.id == id) || self.next > u32::MAX as u64 {
-            return Err("window ID busy or PID exhausted");
+        if self.children.iter().any(|c| c.id == id) {
+            return Err("window ID busy");
+        }
+        if self.next > u32::MAX as u64 {
+            return Err("PID exhausted");
+        }
+        if heap::free() < KERNEL_HEAP_RESERVE {
+            return Ok(OUT_OF_MEMORY);
         }
         let path = alloc::format!("bin/{}", APPS[app]);
         let elf = archive::executable(archive_bytes(self.info), &path).ok_or("missing app")?;
         let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).ok_or("invalid ELF")?;
-        let mut space = load(self.kernel, self.frames, &image, elf)?;
         // The surface starts at the app's initial size and grows on
         // resize, so opening many windows costs their actual size,
         // not the maximum window size.
         let (w, h) = SIZES[app];
         let pages = surface_pages(w as u64, h as u64);
+        // Estimate every frame the launch will pin or own: surface,
+        // ELF segments, user stack, kernel stack, and page tables
+        // with slack. Refusing here keeps the infallible pinned
+        // stack allocation in the scheduler unreachable on OOM.
+        let segments: u64 = image.segments[..image.count]
+            .iter()
+            .map(|seg| seg.bytes.div_ceil(PAGE))
+            .sum();
+        let needed = pages + segments + 16 + 16 + 32;
+        if self.frames.stats().0 / PAGE < needed + FRAME_RESERVE_PAGES {
+            return Ok(OUT_OF_MEMORY);
+        }
+        let mut space = load(self.kernel, self.frames, &image, elf)?;
         if let Err(e) = space.share(&mut self.desktop.space, self.frames, id, pages) {
             space.release(self.frames);
             return Err(e);
@@ -109,7 +152,7 @@ impl Session<'_> {
         let Some(thread) = thread else {
             self.desktop.space.revoke_grant(self.frames, id);
             space.release(self.frames);
-            return Err("thread creation failed");
+            return Err("thread creation OOM");
         };
         self.children.push(Child {
             id,
@@ -127,7 +170,7 @@ impl Session<'_> {
         match op {
             APP_LAUNCH => self.launch(id, arg as usize).unwrap_or_else(|e| {
                 log!("WARN", "launch {}: {}", APPS[arg as usize], e);
-                AGAIN
+                error_code(e)
             }),
             SURFACE_RESIZE => {
                 let (w, h) = (arg & 0xffff_ffff, arg >> 32);
@@ -150,7 +193,7 @@ impl Session<'_> {
                     }
                     Err(e) => {
                         log!("WARN", "surface resize id={} {}x{}: {}", id, w, h, e);
-                        AGAIN
+                        error_code(e)
                     }
                 }
             }

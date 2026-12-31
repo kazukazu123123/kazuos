@@ -87,3 +87,8 @@ pub const DENIED: u64 = u64::MAX - 3;
 pub const UNKNOWN: u64 = u64::MAX;
 pub const NO_PROCESS: u64 = u64::MAX - 1;
 pub const AGAIN: u64 = u64::MAX - 2;
+// Memory exhaustion, kept distinct from AGAIN (a transient empty or
+// full queue) so callers can tell "retry later" from "free something
+// first". APP_LAUNCH, SURFACE_RESIZE and MEM_ALLOC return it when
+// frames, address space or the kernel heap run out.
+pub const OUT_OF_MEMORY: u64 = u64::MAX - 8;
