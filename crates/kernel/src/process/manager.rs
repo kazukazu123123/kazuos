@@ -337,7 +337,6 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
         scheduler::describe(&p.thread, None, DESKTOP_IMAGE, p.space.owned_bytes());
         p
     });
-    let idle;
     let mut session = Session {
         kernel,
         frames,
@@ -359,7 +358,7 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     assert_eq!(loaded, kazuos_abi::RTC_PID);
     // The leak check baseline includes the session driver, as
     // it did when the kernel started it before the desktop.
-    idle = session.frames.stats();
+    let idle = session.frames.stats();
     session.stack_idle = scheduler::stack_pages();
     loop {
         READY.wait();

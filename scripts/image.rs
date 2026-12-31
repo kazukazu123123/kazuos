@@ -21,13 +21,18 @@ pub fn initrd_bytes(files: &Files) -> Result<Vec<u8>> {
     let mut apps = vec![
         ("bin/init.kxe".to_string(), &files.init, b"KXE\0"),
         ("bin/desktop.kxe".to_string(), &files.desktop, b"KXE\0"),
-        ("drv/rtc.kdm".to_string(), &files.rtc, b"KDM\0"),
     ];
     apps.extend(
         files
             .clients
             .iter()
             .map(|(name, path)| (format!("bin/{name}.kxe"), path, b"KXE\0")),
+    );
+    apps.extend(
+        files
+            .drivers
+            .iter()
+            .map(|(name, path)| (format!("drv/{name}.kdm"), path, b"KDM\0")),
     );
     let mut archive = Cursor::new(Vec::new());
     for (i, (path_in_image, path, magic)) in apps.into_iter().enumerate() {
@@ -54,12 +59,9 @@ pub fn create(path: &Path, files: &Files) -> Result<()> {
         .open(path)?;
     let mut loader = File::open(&files.loader)?;
     let mut kernel = File::open(&files.kernel)?;
-    let mut apps = vec![
-        ("init", &files.init),
-        ("desktop", &files.desktop),
-        ("rtc", &files.rtc),
-    ];
+    let mut apps = vec![("init", &files.init), ("desktop", &files.desktop)];
     apps.extend(files.clients.iter().map(|(name, path)| (*name, path)));
+    apps.extend(files.drivers.iter().map(|(name, path)| (*name, path)));
     let mut size = loader.metadata()?.len() + kernel.metadata()?.len();
     for (_, path) in &apps {
         size += path.metadata()?.len()

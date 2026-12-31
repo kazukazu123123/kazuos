@@ -12,7 +12,7 @@ pub const APPS: [&str; 6] = [
 pub const DRIVERS: [&str; 1] = ["rtc"];
 // Initial client size per app, shared by the kernel surface
 // allocation, the compositor window, and the client runtime. The
-// host image builder includes this file for APPS only.
+// host image builder includes this file for APPS and DRIVERS.
 #[allow(dead_code)]
 pub const SIZES: [(i32, i32); 6] = [
     (464, 304),

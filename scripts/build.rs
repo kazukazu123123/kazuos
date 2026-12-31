@@ -1,7 +1,7 @@
 use super::{Options, Result};
 #[path = "../crates/abi/src/apps.rs"]
 mod apps;
-use apps::APPS;
+use apps::{APPS, DRIVERS};
 use std::{
     path::{Path, PathBuf},
     process::Command,
@@ -12,7 +12,7 @@ pub struct Files {
     pub init: PathBuf,
     pub desktop: PathBuf,
     pub clients: Vec<(&'static str, PathBuf)>,
-    pub rtc: PathBuf,
+    pub drivers: Vec<(&'static str, PathBuf)>,
 }
 
 pub fn compile(root: &Path, opt: &Options, feature: Option<&str>) -> Result<Files> {
@@ -34,7 +34,9 @@ pub fn compile(root: &Path, opt: &Options, feature: Option<&str>) -> Result<File
             for app in APPS {
                 cargo.args(["-p", app]);
             }
-            cargo.args(["-p", "rtc"]);
+            for driver in DRIVERS {
+                cargo.args(["-p", driver]);
+            }
             cargo
                 .env("CARGO_PROFILE_DEV_OPT_LEVEL", "2")
                 .env("CARGO_PROFILE_DEV_DEBUG", "0");
@@ -71,7 +73,7 @@ pub fn compile(root: &Path, opt: &Options, feature: Option<&str>) -> Result<File
         init: build("init", "x86_64-unknown-none", None)?.join("init"),
         desktop: ui.join("desktop"),
         clients: APPS.map(|name| (name, ui.join(name))).into(),
-        rtc: ui.join("rtc"),
+        drivers: DRIVERS.map(|name| (name, ui.join(name))).into(),
         kernel: build("kernel", "x86_64-unknown-none", feature)?.join("kernel"),
     })
 }
