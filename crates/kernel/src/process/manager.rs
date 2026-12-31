@@ -125,8 +125,12 @@ impl Session<'_> {
         if heap::free() < KERNEL_HEAP_RESERVE {
             return Ok(OUT_OF_MEMORY);
         }
-        let path = alloc::format!("bin/{}", APPS[app]);
-        let elf = archive::executable(archive_bytes(self.info), &path).ok_or("missing app")?;
+        let path = alloc::format!("bin/{}.kxe", APPS[app]);
+        let file = archive::executable(archive_bytes(self.info), &path).ok_or("missing app")?;
+        // APP_LAUNCH only ever loads KXE apps from /bin. A .kdm
+        // driver has the wrong magic here and the wrong path,
+        // so it cannot be started as an app.
+        let elf = strip_header(file, KXE_MAGIC).ok_or("invalid app header")?;
         let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).ok_or("invalid ELF")?;
         // The surface starts at the app's initial size and grows on
         // resize, so opening many windows costs their actual size,
@@ -223,7 +227,7 @@ impl Session<'_> {
 pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     let before = frames.stats();
     let stack_before = scheduler::stack_pages();
-    let elf = binary(info, "bin/desktop");
+    let elf = binary(info, "bin/desktop.kxe", KXE_MAGIC);
     let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).expect("invalid desktop");
     let mut space = load(kernel, frames, &image, elf).expect("load desktop");
     space
@@ -235,7 +239,7 @@ pub fn desktop(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> u64 {
     crate::debug::set_session(true);
     // The RTC driver runs for the whole session and publishes
     // /dev/rtc. It is a headless catalog driver, not a window.
-    let rtc_elf = binary(info, "bin/rtc");
+    let rtc_elf = binary(info, "drv/rtc.kdm", KDM_MAGIC);
     let rtc_image = Image::parse_at(rtc_elf, BASE, END - BASE - STACK - PAGE).expect("invalid rtc");
     let rtc_space = load(kernel, frames, &rtc_image, rtc_elf).expect("load rtc");
     let rtc = interrupts::without_interrupts(|| {

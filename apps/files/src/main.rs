@@ -139,12 +139,14 @@ impl Files {
     }
     // The launchable app index for an entry, when it is one of
     // the fixed catalog binaries in /bin. Other files, including
-    // /bin/init and /bin/desktop, cannot be launched from here.
+    // /bin/init.kxe, /bin/desktop.kxe and every .kdm driver in
+    // /drv, cannot be launched from here.
     fn launchable(&self, entry: &Entry) -> Option<usize> {
         if self.path != "/bin" || entry.kind != FILE_KIND_FILE {
             return None;
         }
-        APPS.iter().position(|app| *app == entry.name)
+        let name = entry.name.strip_suffix(".kxe")?;
+        APPS.iter().position(|app| *app == name)
     }
     fn launch(&mut self, app: usize) {
         // The compositor is the launch authority and answers with

@@ -10,7 +10,7 @@ use crate::{
     scheduler,
 };
 use kazuos_boot_protocol::{BootInfo, EXEC, PAGE, WRITE};
-use kazuos_image_format::{archive, elf::Image};
+use kazuos_image_format::{KDM_MAGIC, KXE_MAGIC, archive, elf::Image, strip_header};
 
 const STACK: u64 = 16 * PAGE;
 struct Process {
@@ -125,14 +125,19 @@ fn archive_bytes(info: &BootInfo) -> &'static [u8] {
     // The validated LoaderData archive is pinned and mapped read-only.
     unsafe { core::slice::from_raw_parts(r.start as *const u8, r.bytes as usize) }
 }
-fn binary<'a>(info: &'a BootInfo, path: &str) -> &'a [u8] {
-    archive::executable(archive_bytes(info), path).expect("invalid newc or missing executable")
+// Extract one program and verify its KXE/KDM header, returning
+// the ELF behind it. A magic or version mismatch is a broken
+// image, exactly like a missing file.
+fn binary<'a>(info: &'a BootInfo, path: &str, magic: [u8; 4]) -> &'a [u8] {
+    let file =
+        archive::executable(archive_bytes(info), path).expect("invalid newc or missing executable");
+    strip_header(file, magic).expect("executable header mismatch")
 }
 
 pub fn run(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> Init {
     crate::fs::init(archive_bytes(info));
     let before = frames.stats();
-    let elf = binary(info, "bin/init");
+    let elf = binary(info, "bin/init.kxe", KXE_MAGIC);
     let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).expect("invalid init ELF");
     let mut left = load(kernel, frames, &image, elf).expect("load sender");
     let mut right = load(kernel, frames, &image, elf).expect("load responder");
@@ -141,7 +146,7 @@ pub fn run(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> Init {
         .expect("initial shared grant");
     log!(
         "INFO",
-        "initramfs: bin/init ELF {} bytes, entry {:#x}",
+        "initramfs: bin/init.kxe ELF {} bytes, entry {:#x}",
         elf.len(),
         image.entry
     );

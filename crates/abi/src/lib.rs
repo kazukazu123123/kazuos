@@ -61,7 +61,7 @@ pub const BOOT_CLOCK: u64 = 21;
 pub const SCANOUT: u64 = 0x4000_0000_0000 + (258 << 30);
 pub const WORK: u64 = 0x4000_0000_0000 + (259 << 30);
 mod apps;
-pub use apps::{APPS, SIZES};
+pub use apps::{APPS, DRIVERS, SIZES};
 // Window IDs are monotonic desktop-chosen values, independent of image
 // indices and of the address a surface happens to occupy. Surfaces are
 // allocated dynamically in the shared region below at a 64 MiB stride and

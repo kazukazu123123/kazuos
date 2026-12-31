@@ -5,23 +5,40 @@ use std::{
     path::Path,
 };
 
+// Executable header, matching kazuos_image_format: magic,
+// version 1, ELF offset 16, reserved zero. Apps are KXE in
+// /bin, drivers are KDM in /drv.
+fn header(magic: &[u8; 4]) -> [u8; 16] {
+    let mut header = [0u8; 16];
+    header[..4].copy_from_slice(magic);
+    header[4..8].copy_from_slice(&1u32.to_le_bytes());
+    header[8..12].copy_from_slice(&16u32.to_le_bytes());
+    header
+}
+
 pub fn initrd_bytes(files: &Files) -> Result<Vec<u8>> {
+    // (path in image, host file, header magic)
     let mut apps = vec![
-        ("init", &files.init),
-        ("desktop", &files.desktop),
-        ("rtc", &files.rtc),
+        ("bin/init.kxe".to_string(), &files.init, b"KXE\0"),
+        ("bin/desktop.kxe".to_string(), &files.desktop, b"KXE\0"),
+        ("drv/rtc.kdm".to_string(), &files.rtc, b"KDM\0"),
     ];
-    apps.extend(files.clients.iter().map(|(name, path)| (*name, path)));
+    apps.extend(
+        files
+            .clients
+            .iter()
+            .map(|(name, path)| (format!("bin/{name}.kxe"), path, b"KXE\0")),
+    );
     let mut archive = Cursor::new(Vec::new());
-    for (i, (name, path)) in apps.into_iter().enumerate() {
+    for (i, (path_in_image, path, magic)) in apps.into_iter().enumerate() {
         let mut app = File::open(path)?;
-        let len = u32::try_from(app.metadata()?.len())?;
-        let path_in_image = format!("bin/{name}");
+        let len = u32::try_from(app.metadata()?.len())? + 16;
         let mut member = cpio::newc::Builder::new(&path_in_image)
             .ino(i as u32 + 1)
             .mode(0o100755)
             .nlink(1)
             .write(archive, len);
+        io::Write::write_all(&mut member, &header(magic))?;
         io::copy(&mut app, &mut member)?;
         archive = member.finish()?;
     }

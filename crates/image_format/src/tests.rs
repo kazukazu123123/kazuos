@@ -1,4 +1,4 @@
-use crate::archive::executable;
+use crate::{KDM_MAGIC, KXE_MAGIC, archive::executable, strip_header};
 
 fn member(buf: &mut [u8], name: &[u8], size: usize) -> usize {
     buf[..110].fill(b'0');
@@ -32,6 +32,27 @@ fn archive_rejects_truncation_and_malformed_entries() {
         bad[at] = value;
         assert!(executable(&bad, "bin/init").is_none(), "corruption at {at}");
     }
+}
+
+#[test]
+fn header_verifies_magic_version_and_offset() {
+    let mut file = [0u8; 20];
+    file[..4].copy_from_slice(&KXE_MAGIC);
+    file[4..8].copy_from_slice(&1u32.to_le_bytes());
+    file[8..12].copy_from_slice(&16u32.to_le_bytes());
+    file[16..].copy_from_slice(b"\x7fELF");
+    assert_eq!(strip_header(&file, KXE_MAGIC), Some(&b"\x7fELF"[..]));
+    // An app header never passes as a driver, or the reverse.
+    assert!(strip_header(&file, KDM_MAGIC).is_none());
+    for (at, value) in [(0, b'X'), (4, 2), (8, 15), (12, 1)] {
+        let mut bad = file;
+        bad[at] = value;
+        assert!(
+            strip_header(&bad, KXE_MAGIC).is_none(),
+            "corruption at {at}"
+        );
+    }
+    assert!(strip_header(&file[..16], KXE_MAGIC).is_none());
 }
 
 #[test]

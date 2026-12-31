@@ -623,8 +623,8 @@ impl Manager {
         self.click(s, x + 40, y + 71);
         self.click(s, x + 40, y + 71);
         self.start();
-        self.check_label(files_id, 12, 118, "files", 0xe6ebf0, 0x161c26);
-        // Right click on /bin/calculator opens the context menu
+        self.check_label(files_id, 12, 118, "files.kxe", 0xe6ebf0, 0x161c26);
+        // Right click on /bin/calculator.kxe opens the context menu
         // with Launch first; choosing it launches exactly one
         // new Calculator through the compositor.
         let calculators = self.windows.iter().filter(|w| w.app == CALCULATOR).count();

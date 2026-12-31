@@ -7,6 +7,9 @@ pub const APPS: [&str; 6] = [
     "files",
     "launcher",
 ];
+// KDM driver catalog, loaded from /drv/<name>.kdm by KDM_LOAD
+// only. Indices are driver indices, not app indices or PIDs.
+pub const DRIVERS: [&str; 1] = ["rtc"];
 // Initial client size per app, shared by the kernel surface
 // allocation, the compositor window, and the client runtime. The
 // host image builder includes this file for APPS only.

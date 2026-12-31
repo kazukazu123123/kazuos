@@ -24,11 +24,14 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
         DENIED
     );
     // Read-only initramfs at the root, with /dev as a virtual tree.
-    let fd = file_open("/bin/init").unwrap();
+    let fd = file_open("/bin/init.kxe").unwrap();
     assert_eq!(file_info(fd).unwrap().0, FILE_KIND_FILE);
+    // The KXE header precedes the ELF: magic, version, offset.
+    let mut header = [0; 20];
+    assert_eq!(file_read(fd, &mut header), Ok(20));
+    assert_eq!(&header[..4], b"KXE\0");
+    assert_eq!(&header[16..], b"\x7fELF");
     let mut magic = [0; 4];
-    assert_eq!(file_read(fd, &mut magic), Ok(4));
-    assert_eq!(&magic, b"\x7fELF");
     assert_eq!(dir_read(fd, &mut magic), Err(NOT_DIRECTORY));
     assert_eq!(file_close(fd), Ok(()));
     assert_eq!(file_read(fd, &mut magic), Err(BAD_FD));
@@ -48,22 +51,30 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     };
     let count = list("/", &mut names, &mut lens);
     let root: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
-    assert!(root.contains(&b"bin".as_slice()) && root.contains(&b"dev".as_slice()));
+    assert!(
+        root.contains(&b"bin".as_slice())
+            && root.contains(&b"dev".as_slice())
+            && root.contains(&b"drv".as_slice())
+    );
     let count = list("/bin/", &mut names, &mut lens);
     let bin: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
     for app in [
-        &b"init"[..],
-        b"desktop",
-        b"notes",
-        b"calculator",
-        b"paint",
-        b"taskmgr",
-        b"files",
-        b"launcher",
-        b"rtc",
+        &b"init.kxe"[..],
+        b"desktop.kxe",
+        b"notes.kxe",
+        b"calculator.kxe",
+        b"paint.kxe",
+        b"taskmgr.kxe",
+        b"files.kxe",
+        b"launcher.kxe",
     ] {
         assert!(bin.contains(&app), "missing /bin entry");
     }
+    // Drivers live apart in /drv as .kdm, never in /bin.
+    assert!(!bin.contains(&b"rtc.kdm".as_slice()));
+    let count = list("/drv", &mut names, &mut lens);
+    let drv: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
+    assert!(drv.contains(&b"rtc.kdm".as_slice()));
     let count = list("/dev/input", &mut names, &mut lens);
     let dev: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
     assert!(dev.contains(&b"mouse".as_slice()) && dev.contains(&b"keyboard".as_slice()));
@@ -91,7 +102,7 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     assert_eq!(file_write(zero, b"x"), Ok(1));
     assert_eq!(file_close(zero), Ok(()));
     // Regular files and directories refuse writes.
-    let fd = file_open("/bin/init").unwrap();
+    let fd = file_open("/bin/init.kxe").unwrap();
     assert_eq!(file_write(fd, b"x"), Err(READ_ONLY));
     assert_eq!(file_ioctl(fd, IOCTL_INFO, 0).unwrap().0, FILE_KIND_FILE);
     assert_eq!(file_close(fd), Ok(()));
@@ -197,9 +208,9 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     }
     assert_eq!(file_open("/nope"), Err(NOT_FOUND));
     assert_eq!(file_open("/../etc"), Err(INVALID));
-    assert_eq!(file_open("bin/init"), Err(INVALID));
+    assert_eq!(file_open("bin/init.kxe"), Err(INVALID));
     // Duplicate slashes and inner ".." normalize away.
-    let fd = file_open("//bin/../bin//init").unwrap();
+    let fd = file_open("//bin/../bin//init.kxe").unwrap();
     assert_eq!(file_close(fd), Ok(()));
     // Named channels: this instance creates init-<id>, and the
     // peer opens it by name. Reserved names and bad names fail.
