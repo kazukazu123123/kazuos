@@ -75,9 +75,16 @@ struct Manager {
     prev_at: u64,
     shown: Vec<(u64, Option<u32>)>,
     tab: Tab,
-    // Total CPU use in tenths of a percent, as 100 percent minus idle.
+    // Total, kernel and user CPU use in tenths of a percent, from
+    // the CPU_INFO mode buckets over the sampling window. Kernel
+    // includes syscall and interrupt time for user processes.
     total_cpu: Option<u32>,
+    kernel_cpu: Option<u32>,
+    user_cpu: Option<u32>,
     cpu_history: Vec<u32>,
+    kernel_history: Vec<u32>,
+    prev_buckets: Option<(u64, u64, u64)>,
+    prev_buckets_at: u64,
     // Physical frame bytes from MEMORY_INFO, with the used share in
     // tenths of a percent for the bar and graph.
     mem_used: u64,
@@ -162,14 +169,30 @@ impl Manager {
         }
     }
     fn sample_performance(&mut self) {
-        self.total_cpu = self
-            .rows
-            .iter()
-            .find(|p| p.image == IDLE_IMAGE)
-            .and_then(|p| p.cpu)
-            .map(|idle| 1000 - idle.min(1000));
-        if let Some(cpu) = self.total_cpu {
-            push_history(&mut self.cpu_history, cpu);
+        let (kernel, user, idle) = call(CPU_INFO, 0, 0);
+        let now = call(MONOTONIC_NS, 0, 0).0;
+        if kernel != DENIED {
+            if let Some((pk, pu, _)) = self.prev_buckets {
+                let elapsed = (u128::from(now.saturating_sub(self.prev_buckets_at))
+                    * TICKS_PER_SEC
+                    / 1_000_000_000)
+                    .max(1);
+                let share = |delta: u64| (u128::from(delta) * 1000 / elapsed).min(1000) as u32;
+                self.kernel_cpu = kernel.checked_sub(pk).map(share);
+                self.user_cpu = user.checked_sub(pu).map(share);
+                self.total_cpu = match (self.kernel_cpu, self.user_cpu) {
+                    (Some(k), Some(u)) => Some((k + u).min(1000)),
+                    _ => None,
+                };
+                if let Some(cpu) = self.total_cpu {
+                    push_history(&mut self.cpu_history, cpu);
+                }
+                if let Some(cpu) = self.kernel_cpu {
+                    push_history(&mut self.kernel_history, cpu);
+                }
+            }
+            self.prev_buckets = Some((kernel, user, idle));
+            self.prev_buckets_at = now;
         }
         let (used, free, total) = call(MEMORY_INFO, 0, 0);
         if total > 0 && used != DENIED {
@@ -298,6 +321,17 @@ impl Manager {
             c.rect(Rect(8, c.h - 34, c.w - 16, 1), 0x465466);
             let summary = Label::<48>::format(format_args!("Processes: {}", self.rows.len()));
             c.text(12, c.h - 24, DIM, summary.text());
+            match self.kernel_cpu {
+                Some(tenths) => {
+                    let label = Label::<32>::format(format_args!(
+                        "Kernel CPU: {}.{}%",
+                        tenths / 10,
+                        tenths % 10
+                    ));
+                    c.text(176, c.h - 24, DIM, label.text());
+                }
+                None => c.text(176, c.h - 24, DIM, "Kernel CPU: -"),
+            }
             c.text(360, c.h - 24, DIM, "3,579,545 ticks/sec");
         }
     }
@@ -363,8 +397,26 @@ impl Manager {
             }
             None => c.text(64, 44, DIM, "-"),
         }
-        c.text(160, 44, DIM, "total, 100% minus idle");
-        graph(c, Rect(12, 62, c.w - 24, 72), &self.cpu_history, 0x4cc38a);
+        match (self.kernel_cpu, self.user_cpu) {
+            (Some(k), Some(u)) => {
+                let label = Label::<48>::format(format_args!(
+                    "kernel {}.{}%  user {}.{}%",
+                    k / 10,
+                    k % 10,
+                    u / 10,
+                    u % 10
+                ));
+                c.text(160, 44, DIM, label.text());
+            }
+            _ => c.text(160, 44, DIM, "kernel -  user -"),
+        }
+        graph(
+            c,
+            Rect(12, 62, c.w - 24, 72),
+            &self.cpu_history,
+            0x4cc38a,
+            Some((&self.kernel_history, 0xe5c07b)),
+        );
         c.text(12, 142, FG, "Memory");
         if self.mem_total > 0 {
             let label = Label::<64>::format(format_args!(
@@ -394,6 +446,7 @@ impl Manager {
                 Rect(12, 184, c.w - 24, graph_h),
                 &self.mem_history,
                 0x5aa9e6,
+                None,
             );
         }
     }
@@ -414,7 +467,7 @@ fn push_history(history: &mut Vec<u32>, value: u32) {
 // Line graph of tenths of a percent, oldest sample at the left edge.
 // The newest sample is pinned to the right edge so the line scrolls
 // left as samples arrive, like the Windows performance graphs.
-fn graph(c: &mut Canvas, rect: Rect, history: &[u32], color: u32) {
+fn graph(c: &mut Canvas, rect: Rect, history: &[u32], color: u32, overlay: Option<(&[u32], u32)>) {
     c.framed(rect, 0x465466, 0x10151f);
     for quarter in 1..4 {
         let y = rect.1 + rect.3 * quarter / 4;
@@ -433,5 +486,23 @@ fn graph(c: &mut Canvas, rect: Rect, history: &[u32], color: u32) {
     if let Some(&last) = history.last() {
         let (x, y) = point(history.len() - 1, last);
         c.rect(Rect(x - 1, y - 1, 3, 3), color);
+    }
+    // Overlay series (kernel CPU) on the same scale, pinned to the
+    // right edge like the main series.
+    if let Some((series, overlay_color)) = overlay {
+        let at = |i: usize, tenths: u32| {
+            let x = rect.0 + rect.2
+                - 2
+                - (series.len() - 1 - i) as i32 * (rect.2 - 4) / (HISTORY as i32 - 1);
+            let y = rect.1 + rect.3 - 2 - tenths as i32 * (rect.3 - 4) / 1000;
+            (x, y)
+        };
+        for i in 1..series.len() {
+            c.line(at(i - 1, series[i - 1]), at(i, series[i]), 1, overlay_color);
+        }
+        if let Some(&last) = series.last() {
+            let (x, y) = at(series.len() - 1, last);
+            c.rect(Rect(x - 1, y - 1, 3, 3), overlay_color);
+        }
     }
 }

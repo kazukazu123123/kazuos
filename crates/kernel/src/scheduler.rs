@@ -62,14 +62,32 @@ impl Task {
         }
     }
 }
+// What the CPU is doing between accounting points. Trap entry and
+// exit move between these, so syscall and interrupt time lands in
+// Kernel even when it runs on behalf of a user process, and the
+// idle thread's HLT lands in Idle instead of Kernel.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Kernel,
+    User,
+    Idle,
+}
 struct Scheduler {
     current: usize,
     last_sample: u32,
+    mode: Mode,
+    kernel_ticks: u64,
+    user_ticks: u64,
+    idle_ticks: u64,
     slots: Vec<Task>,
 }
 static RUN: Cell<Scheduler> = Cell::new(Scheduler {
     current: 0,
     last_sample: 0,
+    mode: Mode::Kernel,
+    kernel_ticks: 0,
+    user_ticks: 0,
+    idle_ticks: 0,
     slots: Vec::new(),
 });
 
@@ -251,11 +269,61 @@ impl Scheduler {
     // The periodic LAPIC interrupt bounds the interval across PM timer wraps.
     fn account(&mut self) {
         let now = crate::hal::timer::sample();
-        let delta = crate::hal::timer::elapsed(self.last_sample, now);
+        let delta = u64::from(crate::hal::timer::elapsed(self.last_sample, now));
         self.last_sample = now;
         let current = &mut self.slots[self.current];
-        current.ticks = current.ticks.saturating_add(u64::from(delta));
+        current.ticks = current.ticks.saturating_add(delta);
+        let bucket = match self.mode {
+            Mode::Kernel => &mut self.kernel_ticks,
+            Mode::User => &mut self.user_ticks,
+            Mode::Idle => &mut self.idle_ticks,
+        };
+        *bucket = bucket.saturating_add(delta);
     }
+}
+// Trap entry: charge the slice that just ended to the mode it ran
+// in, then everything until the matching exit is kernel time.
+pub fn enter_kernel() {
+    RUN.with(|s| {
+        if s.slots.len() <= IDLE {
+            return;
+        }
+        s.account();
+        s.mode = Mode::Kernel;
+    });
+}
+// Trap exit: charge the kernel slice, then the resumed frame runs
+// as user, idle HLT, or a kernel thread depending on where it lands.
+pub fn leave_kernel(user: bool) {
+    RUN.with(|s| {
+        if s.slots.len() <= IDLE {
+            return;
+        }
+        s.account();
+        s.mode = if user {
+            Mode::User
+        } else if s.current == IDLE {
+            Mode::Idle
+        } else {
+            Mode::Kernel
+        };
+    });
+}
+// CPU_INFO reports the global mode buckets for the task manager's
+// Performance tab. Same permission as GET_PROCESS_INFO. Returns
+// kernel ticks in RAX, user ticks in RDX and idle ticks in RCX,
+// all in ACPI PM timer counts like the per-process ticks.
+pub fn cpu_info() -> (u64, u64, u64, bool) {
+    RUN.with(|s| {
+        if !matches!(
+            s.slots[s.current].image,
+            Some(kazuos_abi::TASKMGR | kazuos_abi::DESKTOP_IMAGE)
+        ) {
+            return (kazuos_abi::DENIED, 0, 0, false);
+        }
+        s.account();
+        (s.kernel_ticks, s.user_ticks, s.idle_ticks, false)
+    })
 }
 // GET_PROCESS_INFO enumerates live described processes by index, in spawn
 // order. Enumeration ends at the first index with no process, so callers

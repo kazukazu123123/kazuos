@@ -143,22 +143,33 @@ pub fn reschedule() {
     // DPL 0 software interrupt, synchronous and not acknowledged to the APIC.
     unsafe { core::arch::asm!("int 0x20") }
 }
+// Charge the kernel slice that just ended and note what the
+// resumed frame runs as, for CPU accounting. The saved pointer
+// names a live frame on a kernel stack, written by the trap entry
+// or by initial()/user_frame().
+fn resume(saved: u64) -> u64 {
+    let user = unsafe { (*(saved as *const Frame)).cs & 3 == 3 };
+    crate::scheduler::leave_kernel(user);
+    saved
+}
 extern "sysv64" fn dispatch(f: &mut Frame) -> u64 {
     let saved = core::ptr::from_mut(f) as u64;
+    crate::scheduler::enter_kernel();
     if f.vector == 0x80 && f.cs & 3 == 3 {
         let (result, from, value, switch) =
             crate::syscall::dispatch(f.regs[0], f.regs[5], f.regs[4], f.regs[3]);
         f.regs[0] = result;
         f.regs[3] = from;
         f.regs[2] = value;
-        return if switch {
+        let out = if switch {
             crate::scheduler::schedule(saved)
         } else {
             saved
         };
+        return resume(out);
     }
     if f.vector == 32 || (f.vector >= 48 && crate::interrupt::handle(f.vector as u8)) {
-        return crate::scheduler::schedule(saved);
+        return resume(crate::scheduler::schedule(saved));
     }
     if f.cs & 3 == 3 && matches!(f.vector,0|1|3..=7|10..=14|16|17|19|21) {
         log!(
@@ -172,7 +183,7 @@ extern "sysv64" fn dispatch(f: &mut Frame) -> u64 {
         #[cfg(feature = "fault")]
         crate::tests::observe_user_fault(f.vector, f.error, f.rip, Cr2::read_raw());
         crate::scheduler::terminate(u64::MAX);
-        return crate::scheduler::schedule(saved);
+        return resume(crate::scheduler::schedule(saved));
     }
     let name = match f.vector {
         0 => "divide",

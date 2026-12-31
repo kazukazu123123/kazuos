@@ -242,6 +242,11 @@ pub const RTC_IOCTL_TIME: u64 = 1;
 // only, and the KXE header check rejects a renamed .kdm.
 pub const KDM_LOAD: u64 = 39;
 pub const KDM_UNLOAD: u64 = 40;
+// Desktop / taskmgr only. Returns global CPU time buckets in ACPI
+// PM timer ticks: kernel in RAX, user in RDX, idle in RCX. Kernel
+// includes syscall and interrupt handling on behalf of user
+// processes; idle is the idle thread's HLT time.
+pub const CPU_INFO: u64 = 41;
 // MMIO claims map here, above the dynamic heap region.
 pub const KDM_MMIO_BASE: u64 = HEAP_END;
 pub const KDM_MMIO_END: u64 = KDM_MMIO_BASE + (64 << 20);
