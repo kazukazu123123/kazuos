@@ -222,7 +222,10 @@ impl Manager {
         self.click(s, x + 460, y + 20);
         self.start();
         assert!(self.win(taskmgr_id).is_none());
-        assert_eq!(call(IPC_SEND, manager, STOP).0, NO_PROCESS);
+        assert_eq!(
+            os::ipc_open(&alloc::format!("win-{manager}")),
+            Err(NOT_FOUND)
+        );
         self.event(s, Input::Key(62, true));
         self.start();
         self.tick();
@@ -238,7 +241,7 @@ impl Manager {
         self.click(s, x + 460, y + 20);
         self.start();
         assert!(self.win(paint_id).is_none());
-        assert_eq!(call(IPC_SEND, paint, STOP).0, NO_PROCESS);
+        assert_eq!(os::ipc_open(&alloc::format!("win-{paint}")), Err(NOT_FOUND));
         assert_eq!(self.focus, Some(taskmgr_id));
         // The close PAINT did not refresh the list. The next timer
         // tick drops the ended process from the rows.

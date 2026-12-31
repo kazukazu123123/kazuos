@@ -2,42 +2,8 @@ use crate::{scheduler, time};
 use kazuos_abi::*;
 use kazuos_boot_protocol::PAGE;
 
-const CAPACITY: usize = IPC_CAPACITY;
-#[derive(Clone, Copy)]
-pub struct Inbox {
-    items: [(u64, u64); CAPACITY],
-    head: usize,
-    len: usize,
-}
-impl Inbox {
-    pub const EMPTY: Self = Self {
-        items: [(0, 0); CAPACITY],
-        head: 0,
-        len: 0,
-    };
-    pub fn empty(&self) -> bool {
-        self.len == 0
-    }
-    pub fn push(&mut self, from: u64, value: u64) -> u64 {
-        if self.len == CAPACITY {
-            return AGAIN;
-        }
-        self.items[(self.head + self.len) % CAPACITY] = (from, value);
-        self.len += 1;
-        0
-    }
-    pub fn pop(&mut self) -> Option<(u64, u64)> {
-        if self.len == 0 {
-            return None;
-        }
-        let item = self.items[self.head];
-        self.head = (self.head + 1) % CAPACITY;
-        self.len -= 1;
-        Some(item)
-    }
-}
-
-// FILE_OPEN and LOG_WRITE copy only bounded user bytes; no pointer is retained.
+// FILE_OPEN, IPC_CREATE, IPC_OPEN and LOG_WRITE copy only bounded
+// user bytes; no pointer is retained.
 pub fn dispatch(n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64, bool) {
     let result = match n {
         EXIT => {
@@ -64,9 +30,14 @@ pub fn dispatch(n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64, bool) {
             crate::devices::present();
             0
         }
-        FILE_OPEN | FILE_READ | FILE_CLOSE | DIR_READ | FILE_INFO | INPUT_NEXT_FD => {
-            let pid = scheduler::pid();
-            let (r, x, y) = scheduler::files(|files| files.io(n, a, b, c, pid));
+        FILE_OPEN | FILE_READ | FILE_CLOSE | DIR_READ | FILE_INFO | INPUT_NEXT_FD | IPC_CREATE
+        | IPC_OPEN | IPC_SEND | IPC_RECEIVE | IPC_CLOSE => {
+            let (pid, image) = (scheduler::pid(), scheduler::image());
+            let (r, x, y) = scheduler::files(|files| files.io(n, a, b, c, pid, image));
+            if n == IPC_SEND && r == 0 {
+                scheduler::wake_pid(x);
+                return (r, 0, 0, false);
+            }
             return (r, x, y, false);
         }
         LOG_WRITE => {
@@ -100,11 +71,6 @@ pub fn dispatch(n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64, bool) {
             scheduler::wait_event(a);
             return (0, 0, 0, true);
         }
-        IPC_SEND => scheduler::send(a, b),
-        IPC_RECEIVE => match scheduler::recv() {
-            Some((from, value)) => return (0, from, value, false),
-            None => AGAIN,
-        },
         _ => UNKNOWN,
     };
     (result, 0, 0, false)

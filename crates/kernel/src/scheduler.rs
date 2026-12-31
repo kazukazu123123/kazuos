@@ -27,7 +27,6 @@ enum State {
     Waiting(usize),
     Done,
 }
-#[derive(Clone, Copy)]
 struct Task {
     saved: u64,
     state: State,
@@ -39,23 +38,25 @@ struct Task {
     slot: Option<u64>,
     bytes: u64,
     ticks: u64,
-    inbox: crate::syscall::Inbox,
     files: crate::fs::Files,
 }
-const EMPTY: Task = Task {
-    saved: 0,
-    state: State::Free,
-    entry: None,
-    root: 0,
-    status: 0,
-    pid: kazuos_abi::NO_PROCESS,
-    image: None,
-    slot: None,
-    bytes: 0,
-    ticks: 0,
-    inbox: crate::syscall::Inbox::EMPTY,
-    files: crate::fs::Files::EMPTY,
-};
+impl Task {
+    fn empty() -> Self {
+        Self {
+            saved: 0,
+            state: State::Free,
+            entry: None,
+            root: 0,
+            status: 0,
+            pid: kazuos_abi::NO_PROCESS,
+            image: None,
+            slot: None,
+            bytes: 0,
+            ticks: 0,
+            files: crate::fs::Files::empty(),
+        }
+    }
+}
 struct Scheduler {
     current: usize,
     last_sample: u32,
@@ -80,7 +81,7 @@ pub fn init(pt: &mut Tables, frames: &mut Frames) {
         stack(pt, frames, id);
     }
     RUN.with(|s| {
-        s.slots = (0..RESERVED).map(|_| EMPTY).collect();
+        s.slots = (0..RESERVED).map(|_| Task::empty()).collect();
         s.last_sample = crate::hal::timer::sample();
         s.slots[0].root = arch::paging::current_root();
         s.slots[0].state = State::Ready;
@@ -91,7 +92,7 @@ pub fn init(pt: &mut Tables, frames: &mut Frames) {
             slot: None,
             bytes: STACK,
             state: State::Ready,
-            ..EMPTY
+            ..Task::empty()
         };
     });
 }
@@ -156,7 +157,7 @@ pub struct Thread(usize);
 pub fn spawn(entry: fn()) -> Option<Thread> {
     let id = RUN.with(|s| {
         let id = s.slots.len();
-        s.slots.push(EMPTY);
+        s.slots.push(Task::empty());
         id
     });
     // Map the permanent stack before the task becomes Ready. The boot
@@ -171,14 +172,20 @@ pub fn spawn(entry: fn()) -> Option<Thread> {
             saved,
             state: State::Ready,
             entry: Some(entry),
-            ..EMPTY
+            ..Task::empty()
         };
         Some(Thread(id))
     })
 }
 
 /// The process retains its private mappings until join completes.
-pub unsafe fn spawn_user(root: u64, entry: u64, user_stack: u64, pid: u64) -> Option<Thread> {
+pub unsafe fn spawn_user(
+    root: u64,
+    entry: u64,
+    user_stack: u64,
+    pid: u64,
+    image: usize,
+) -> Option<Thread> {
     // The kernel stack pins its pages infallibly once the slot
     // exists, so refuse before creating one when the frames for the
     // stack and its page tables are not there. Callers turn the
@@ -193,7 +200,7 @@ pub unsafe fn spawn_user(root: u64, entry: u64, user_stack: u64, pid: u64) -> Op
     }
     let id = RUN.with(|s| {
         let id = s.slots.len();
-        s.slots.push(EMPTY);
+        s.slots.push(Task::empty());
         id
     });
     interrupts::without_interrupts(|| {
@@ -207,7 +214,10 @@ pub unsafe fn spawn_user(root: u64, entry: u64, user_stack: u64, pid: u64) -> Op
             state: State::Ready,
             root,
             pid,
-            ..EMPTY
+            // Set at spawn so IPC sender identity is correct from
+            // the first message, before describe() adds slot/bytes.
+            image: Some(image),
+            ..Task::empty()
         };
         Some(Thread(id))
     })
@@ -304,7 +314,7 @@ pub fn wait_event(ns: u64) {
     // Called from the syscall gate with IF clear. Check and suspend atomically.
     RUN.with(|s| {
         let task = &mut s.slots[s.current];
-        if task.inbox.empty()
+        if !task.files.ipc_pending()
             && !(task.pid == kazuos_abi::DESKTOP && crate::input::front().is_some())
         {
             task.state = State::Event(time::now_ns().saturating_add(ns));
@@ -344,27 +354,29 @@ pub fn add_bytes(delta: i64) {
         };
     })
 }
-pub fn send(to: u64, value: u64) -> u64 {
+pub fn image() -> u64 {
     RUN.with(|s| {
-        let from = s.slots[s.current].pid;
-        if to == kazuos_abi::IDLE_PID || to == kazuos_abi::NO_PROCESS {
-            return kazuos_abi::NO_PROCESS;
+        let task = &s.slots[s.current];
+        // The fixed boot processes may run before describe() lands,
+        // so their image follows from the PID alone.
+        match task.image {
+            Some(image) => image as u64,
+            None if task.pid == kazuos_abi::DESKTOP => kazuos_abi::DESKTOP_IMAGE as u64,
+            None if task.pid <= 2 => kazuos_abi::INIT_IMAGE as u64,
+            None => u32::MAX as u64,
         }
-        let Some(target) = s
-            .slots
-            .iter_mut()
-            .find(|t| t.pid == to && t.state != State::Done)
-        else {
-            return kazuos_abi::NO_PROCESS;
-        };
-        if matches!(target.state, State::Event(_)) {
-            target.state = State::Ready
-        }
-        target.inbox.push(from, value)
     })
 }
-pub fn recv() -> Option<(u64, u64)> {
-    RUN.with(|s| s.slots[s.current].inbox.pop())
+// Wake a task parked in WAIT_EVENT after a message lands in one
+// of its creator channels.
+pub fn wake_pid(pid: u64) {
+    RUN.with(|s| {
+        for task in &mut s.slots {
+            if task.pid == pid && matches!(task.state, State::Event(_)) {
+                task.state = State::Ready;
+            }
+        }
+    })
 }
 
 pub fn terminate(status: u64) {
@@ -397,7 +409,7 @@ pub fn join(thread: Thread) -> u64 {
         while !RUN.with(|s| s.slots[thread.0].state == State::Done) {
             park(thread.0)
         }
-        RUN.with(|s| core::mem::replace(&mut s.slots[thread.0], EMPTY).status)
+        RUN.with(|s| core::mem::replace(&mut s.slots[thread.0], Task::empty()).status)
     })
 }
 

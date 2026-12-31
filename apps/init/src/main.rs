@@ -4,7 +4,10 @@ extern crate alloc;
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use kazuos_abi::*;
 
-use kazuos_runtime::{call, dir_read, exit, file_close, file_info, file_open, file_read};
+use kazuos_runtime::{
+    call, dir_read, exit, file_close, file_info, file_open, file_read, ipc_close, ipc_create,
+    ipc_open, ipc_receive, ipc_send,
+};
 
 static PRIVATE: AtomicU64 = AtomicU64::new(0);
 
@@ -66,18 +69,36 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     // Duplicate slashes and inner ".." normalize away.
     let fd = file_open("//bin/../bin//init").unwrap();
     assert_eq!(file_close(fd), Ok(()));
-    assert_eq!(call(IPC_SEND, 0, 0).0, NO_PROCESS);
+    // Named channels: this instance creates init-<id>, and the
+    // peer opens it by name. Reserved names and bad names fail.
+    let inbox_name = alloc::format!("init-{id}");
+    let inbox = ipc_create(&inbox_name).unwrap();
+    assert_eq!(ipc_create(&inbox_name), Err(ALREADY_EXISTS));
+    assert_eq!(ipc_create(DESKTOP_CHANNEL), Err(DENIED));
+    assert_eq!(ipc_create("win-999"), Err(DENIED));
+    assert_eq!(ipc_create("Bad Name"), Err(INVALID));
+    assert_eq!(ipc_open("no-such-channel"), Err(NOT_FOUND));
+    // Closing the creator removes the name.
+    let temp = ipc_create("init-temp").unwrap();
+    assert_eq!(ipc_close(temp), Ok(()));
+    assert_eq!(ipc_open("init-temp"), Err(NOT_FOUND));
+    assert_eq!(ipc_close(temp), Err(BAD_FD));
     if id == 1 {
-        // The peer only replies after the first ping. Exercise FIFO, overflow and empty.
+        // Exercise FIFO order, overflow, empty and sender identity
+        // through a sender fd opened on the own channel.
+        let own = ipc_open(&inbox_name).unwrap();
         let capacity = IPC_CAPACITY as u64;
         for word in 0..capacity {
-            assert_eq!(call(IPC_SEND, id, word).0, 0)
+            assert_eq!(ipc_send(own, word), Ok(()))
         }
-        assert_eq!(call(IPC_SEND, id, capacity).0, AGAIN);
+        assert_eq!(ipc_send(own, capacity), Err(AGAIN));
         for word in 0..capacity {
-            assert_eq!(call(IPC_RECEIVE, 0, 0), (0, id, word))
+            assert_eq!(ipc_receive(inbox), Some((id, INIT_IMAGE as u64, word)))
         }
-        assert_eq!(call(IPC_RECEIVE, 0, 0).0, AGAIN);
+        assert_eq!(ipc_receive(inbox), None);
+        // A sender fd may not receive.
+        assert_eq!(call(IPC_RECEIVE, own, 0).0, DENIED);
+        assert_eq!(ipc_close(own), Ok(()));
     }
     assert_eq!(
         call(SURFACE_INFO, 0, 0),
@@ -110,20 +131,32 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     // A single atomic word in the kernel-granted page, RW in PID 1 and RO in PID 2.
     let shared = unsafe { &*(SHARED_BASE as *const AtomicU64) };
     let peer = 3 - id;
+    let peer_name = alloc::format!("init-{peer}");
     let start = call(MONOTONIC_NS, 0, 0).0;
+    // The peer creates its channel at the same boot stage; retry
+    // until it exists instead of assuming a start order.
+    let peer_fd = loop {
+        match ipc_open(&peer_name) {
+            Ok(fd) => break fd,
+            Err(NOT_FOUND) => {
+                assert!(call(MONOTONIC_NS, 0, 0).0 - start < 2_000_000_000);
+                call(YIELD, 0, 0);
+            }
+            Err(error) => panic!("peer channel: {error}"),
+        }
+    };
     if id == 1 {
         assert_eq!(shared.load(SeqCst), 0);
         shared.store(0x4b415a55, SeqCst);
-        assert_eq!(call(IPC_SEND, peer, 42).0, 0)
+        assert_eq!(ipc_send(peer_fd, 42), Ok(()))
     }
     loop {
-        let (status, from, value) = call(IPC_RECEIVE, 0, 0);
-        if status == 0 {
+        if let Some((from, _image, value)) = ipc_receive(inbox) {
             assert_eq!(from, peer);
             if id == 2 {
                 assert_eq!(value, 42);
                 assert_eq!(shared.load(SeqCst), 0x4b415a55);
-                assert_eq!(call(IPC_SEND, peer, value + 1).0, 0);
+                assert_eq!(ipc_send(peer_fd, value + 1), Ok(()));
             } else {
                 assert_eq!(value, 43)
             }
@@ -136,7 +169,6 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
             }
             exit(value)
         }
-        assert_eq!(status, AGAIN);
         assert!(call(MONOTONIC_NS, 0, 0).0 - start < 2_000_000_000);
         call(YIELD, 0, 0);
     }

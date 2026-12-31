@@ -110,6 +110,20 @@ fn copy_frame(source: *const u32, dst: &mut [u32]) -> bool {
     }
     opaque
 }
+// Send one event to a client's own channel, opened by name for
+// the send and closed right after, so hundreds of windows do not
+// exhaust the descriptor table. False while the client has not
+// created its channel yet or its queue is full; the caller keeps
+// the event queued and retries.
+fn send_window(pid: u64, event: u64) -> bool {
+    let name = alloc::format!("win-{pid}");
+    let Ok(fd) = os::ipc_open(&name) else {
+        return false;
+    };
+    let sent = os::ipc_send(fd, event).is_ok();
+    let _ = os::ipc_close(fd);
+    sent
+}
 struct Window {
     // Monotonic desktop-chosen ID, stable while the window is open and
     // independent of the surface address the kernel allocated for it.
@@ -160,9 +174,14 @@ impl Window {
                 return;
             }
         }
+        // Coalesce a drag move into the previous move, but never
+        // into the press that started the drag: clients act on
+        // the press edge, and a queued PAINT ahead of it must not
+        // change that.
         if self.len > 1 && event & 255 == POINTER {
+            let prev = self.queue[(self.head + self.len - 2) % QUEUE];
             let last = &mut self.queue[(self.head + self.len - 1) % QUEUE];
-            if *last & 255 == POINTER && *last >> 40 == event >> 40 {
+            if prev & 255 == POINTER && *last & 255 == POINTER && *last >> 40 == event >> 40 {
                 *last = event;
                 return;
             }
@@ -212,7 +231,7 @@ impl Window {
             return;
         }
         let event = self.queue[self.head];
-        if call(IPC_SEND, self.pid, event).0 != 0 {
+        if !send_window(self.pid, event) {
             return;
         }
         if let Some(size) = paint_size(event) {
@@ -297,6 +316,8 @@ struct SceneEntry {
 }
 
 pub struct Manager {
+    // Creator fd of the "desktop" channel clients send requests to.
+    inbox: u64,
     windows: Vec<Window>,
     launcher: Rect,
     order: Vec<usize>,
@@ -327,6 +348,7 @@ pub struct Manager {
 impl Manager {
     pub fn new(s: &Screen) -> Self {
         Self {
+            inbox: os::ipc_create(DESKTOP_CHANNEL).expect("desktop channel"),
             windows: Vec::new(),
             launcher: Rect((s.w as i32 - 240) / 2, (s.h as i32 - 232) / 2, 240, 232),
             order: alloc::vec![LAUNCHER],
@@ -399,11 +421,11 @@ impl Manager {
     }
     pub fn replies(&mut self) -> bool {
         let mut changed = false;
-        while let Some((pid, msg)) = os::ipc_receive() {
+        while let Some((pid, image, msg)) = os::ipc_receive(self.inbox) {
             let Some(i) = self
                 .windows
                 .iter()
-                .find(|w| w.pid == pid && pid != 0)
+                .find(|w| w.pid == pid && pid != 0 && w.app as u64 == image)
                 .map(|w| w.id)
             else {
                 // A reply queued before close must not touch a new occupant's mapping.
@@ -534,6 +556,12 @@ impl Manager {
     #[cfg(feature = "selftest")]
     pub fn pending(&self) -> bool {
         self.windows.iter().any(|w| w.busy || w.len != 0)
+    }
+    // A queued event could not be dispatched yet, usually because
+    // the client has not created its channel. The main loop polls
+    // briefly instead of sleeping until the next clock tick.
+    pub fn awaiting_client(&self) -> bool {
+        self.windows.iter().any(|w| !w.busy && w.len != 0)
     }
     fn label(&self, id: usize) -> Label<32> {
         if id == LAUNCHER {
@@ -678,7 +706,7 @@ impl Manager {
             let win = self.windows.remove(pos);
             // Give a responsive application a chance to EXIT. APP_TERMINATE also
             // handles a crashed or unresponsive child and waits for reclamation.
-            if call(IPC_SEND, win.pid, STOP).0 == 0 {
+            if send_window(win.pid, STOP) {
                 call(YIELD, 0, 0);
             }
             assert_eq!(call(APP_TERMINATE, i as u64, win.pid).0, 0);
@@ -1111,7 +1139,15 @@ impl Manager {
             self.replies();
             assert!(crate::now() < deadline, "client reply timeout");
             if self.pending() {
-                call(WAIT_EVENT, 200_000_000, 0);
+                // A client that has not created its channel yet
+                // cannot reply, so poll for it instead of sleeping
+                // until a COMMIT that cannot arrive.
+                let wait = if self.awaiting_client() {
+                    1_000_000
+                } else {
+                    200_000_000
+                };
+                call(WAIT_EVENT, wait, 0);
             }
         }
     }

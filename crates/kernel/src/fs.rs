@@ -7,7 +7,9 @@ use crate::{
     arch::paging::user,
     bsp::Cell,
     input::{self, Event},
+    ipc::{self, Channel},
 };
+use alloc::sync::Arc;
 use kazuos_abi::*;
 
 static ARCHIVE: Cell<Option<&'static [u8]>> = Cell::new(None);
@@ -97,7 +99,6 @@ fn normalize(path: &[u8], out: &mut [u8; PATH_MAX]) -> Option<usize> {
     Some(len)
 }
 
-#[derive(Clone, Copy)]
 enum Kind {
     File {
         data: &'static [u8],
@@ -111,35 +112,87 @@ enum Kind {
     Device {
         mouse: bool,
     },
+    // One end of a named IPC channel in the same descriptor
+    // table. Only the creator end may receive.
+    Ipc {
+        channel: Arc<Channel>,
+        creator: bool,
+    },
 }
-#[derive(Clone, Copy)]
 pub struct Files([Option<Kind>; MAX_FDS]);
 impl Files {
-    pub const EMPTY: Self = Self([None; MAX_FDS]);
+    pub fn empty() -> Self {
+        Self(core::array::from_fn(|_| None))
+    }
+    // Closing every descriptor at exit also unregisters any IPC
+    // channel this process created.
     pub fn clear(&mut self) {
-        *self = Self::EMPTY;
+        for slot in &mut self.0 {
+            close_kind(slot.take());
+        }
+    }
+    // A creator channel with a queued message wakes WAIT_EVENT.
+    pub fn ipc_pending(&self) -> bool {
+        self.0.iter().any(
+            |slot| matches!(slot, Some(Kind::Ipc { channel, creator: true }) if channel.pending()),
+        )
+    }
+    fn alloc(&mut self, kind: Kind) -> (u64, u64, u64) {
+        let Some(i) = self.0.iter().position(Option::is_none) else {
+            return (TOO_MANY_FILES, 0, 0);
+        };
+        self.0[i] = Some(kind);
+        (i as u64 + 3, 0, 0)
+    }
+    fn close(&mut self, fd: u64) -> (u64, u64, u64) {
+        let Some(slot) = fd.checked_sub(3).and_then(|i| self.0.get_mut(i as usize)) else {
+            return (BAD_FD, 0, 0);
+        };
+        if slot.is_none() {
+            return (BAD_FD, 0, 0);
+        }
+        close_kind(slot.take());
+        (0, 0, 0)
     }
     fn slot(&mut self, fd: u64) -> Option<&mut Kind> {
         self.0.get_mut(fd.checked_sub(3)? as usize)?.as_mut()
     }
-    pub fn io(&mut self, op: u64, a: u64, b: u64, c: u64, pid: u64) -> (u64, u64, u64) {
+    pub fn io(&mut self, op: u64, a: u64, b: u64, c: u64, pid: u64, image: u64) -> (u64, u64, u64) {
         match op {
             FILE_OPEN => self.open(a, b, pid),
             FILE_READ => self.read(a, b, c),
-            FILE_CLOSE => {
-                let Some(slot) = self.0.get_mut(a.wrapping_sub(3) as usize) else {
-                    return (BAD_FD, 0, 0);
-                };
-                if slot.take().is_none() {
-                    return (BAD_FD, 0, 0);
+            // FILE_CLOSE and IPC_CLOSE share the descriptor table,
+            // so either closes either kind of fd.
+            FILE_CLOSE | IPC_CLOSE => self.close(a),
+            IPC_CREATE | IPC_OPEN => self.ipc_open(op, a, b, pid),
+            IPC_SEND => match self.slot(a) {
+                // The creator PID rides back in RDX so the caller
+                // can wake it after releasing the scheduler lock.
+                Some(Kind::Ipc { channel, .. }) => {
+                    let creator = channel.creator();
+                    (channel.send(pid, image, b), creator, 0)
                 }
-                (0, 0, 0)
-            }
+                Some(_) => (INVALID, 0, 0),
+                None => (BAD_FD, 0, 0),
+            },
+            IPC_RECEIVE => match self.slot(a) {
+                Some(Kind::Ipc {
+                    channel,
+                    creator: true,
+                }) => match channel.receive() {
+                    Some((from, from_image, value)) => (0, from | from_image << 32, value),
+                    None => (AGAIN, 0, 0),
+                },
+                Some(Kind::Ipc { .. }) => (DENIED, 0, 0),
+                Some(_) => (INVALID, 0, 0),
+                None => (BAD_FD, 0, 0),
+            },
             DIR_READ => self.dir_read(a, b, c),
             FILE_INFO => match self.slot(a) {
                 Some(Kind::File { data, .. }) => (0, FILE_KIND_FILE, data.len() as u64),
                 Some(Kind::Dir { .. }) => (0, FILE_KIND_DIR, 0),
                 Some(Kind::Device { .. }) => (0, FILE_KIND_DEVICE, 0),
+                Some(Kind::Ipc { .. }) => (0, FILE_KIND_IPC, 0),
                 None => (BAD_FD, 0, 0),
             },
             INPUT_NEXT_FD => {
@@ -196,11 +249,31 @@ impl Files {
         } else {
             return (NOT_FOUND, 0, 0);
         };
-        let Some(i) = self.0.iter().position(Option::is_none) else {
-            return (TOO_MANY_FILES, 0, 0);
+        self.alloc(kind)
+    }
+    fn ipc_open(&mut self, op: u64, ptr: u64, len: u64, pid: u64) -> (u64, u64, u64) {
+        let mut raw = [0; IPC_NAME_MAX];
+        let Some(name) = user::copy_bytes(ptr, len, &mut raw) else {
+            return (INVALID, 0, 0);
         };
-        self.0[i] = Some(kind);
-        (i as u64 + 3, 0, 0)
+        // Check for a free descriptor before registering a name,
+        // so a full table cannot leave an orphan channel behind.
+        if self.0.iter().all(Option::is_some) {
+            return (TOO_MANY_FILES, 0, 0);
+        }
+        let created = op == IPC_CREATE;
+        let channel = if created {
+            ipc::create(name, pid)
+        } else {
+            ipc::open(name)
+        };
+        match channel {
+            Ok(channel) => self.alloc(Kind::Ipc {
+                channel,
+                creator: created,
+            }),
+            Err(error) => (error, 0, 0),
+        }
     }
     fn read(&mut self, fd: u64, buf: u64, len: u64) -> (u64, u64, u64) {
         let Some(kind) = self.slot(fd) else {
@@ -208,6 +281,7 @@ impl Files {
         };
         match kind {
             Kind::Dir { .. } => (IS_DIRECTORY, 0, 0),
+            Kind::Ipc { .. } => (INVALID, 0, 0),
             Kind::Device { mouse } => {
                 if len < 8 {
                     return (INVALID, 0, 0);
@@ -272,6 +346,16 @@ impl Files {
         }
         *next += 1;
         (name.len() as u64, kind, size)
+    }
+}
+
+fn close_kind(kind: Option<Kind>) {
+    if let Some(Kind::Ipc {
+        channel,
+        creator: true,
+    }) = kind
+    {
+        channel.close();
     }
 }
 

@@ -84,16 +84,42 @@ fn panic(info: &core::panic::PanicInfo) -> ! {
     exit(101)
 }
 
-pub fn ipc_send(pid: u64, msg: u64) {
-    assert_eq!(call(IPC_SEND, pid, msg).0, 0)
+// Named IPC channels. The creator fd is the receiving end; an
+// opened fd is a sending end. Both share the file descriptor
+// table, so file_close closes them too.
+pub fn ipc_create(name: &str) -> Result<u64, u64> {
+    match call(IPC_CREATE, name.as_ptr() as u64, name.len() as u64).0 {
+        fd if fd < 3 + MAX_FDS as u64 => Ok(fd),
+        error => Err(error),
+    }
 }
-pub fn ipc_receive() -> Option<(u64, u64)> {
-    let (r, pid, msg) = call(IPC_RECEIVE, 0, 0);
+pub fn ipc_open(name: &str) -> Result<u64, u64> {
+    match call(IPC_OPEN, name.as_ptr() as u64, name.len() as u64).0 {
+        fd if fd < 3 + MAX_FDS as u64 => Ok(fd),
+        error => Err(error),
+    }
+}
+pub fn ipc_send(fd: u64, msg: u64) -> Result<(), u64> {
+    match call(IPC_SEND, fd, msg).0 {
+        0 => Ok(()),
+        error => Err(error),
+    }
+}
+// The next message on a creator fd, with the sender PID and image
+// the kernel attached. None when the queue is empty.
+pub fn ipc_receive(fd: u64) -> Option<(u64, u64, u64)> {
+    let (r, sender, msg) = call(IPC_RECEIVE, fd, 0);
     if r == AGAIN {
         return None;
     }
     assert_eq!(r, 0);
-    Some((pid, msg))
+    Some((sender & 0xffff_ffff, sender >> 32, msg))
+}
+pub fn ipc_close(fd: u64) -> Result<(), u64> {
+    match call(IPC_CLOSE, fd, 0).0 {
+        0 => Ok(()),
+        error => Err(error),
+    }
 }
 // Map fresh private RW+NX pages in the dynamic heap region. The pages
 // are zeroed by the kernel and reclaimed at exit even without MEM_FREE.

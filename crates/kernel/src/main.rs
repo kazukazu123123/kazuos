@@ -12,6 +12,7 @@ mod fs;
 mod hal;
 mod input;
 mod interrupt;
+mod ipc;
 mod memory;
 mod process;
 mod scheduler;

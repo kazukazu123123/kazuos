@@ -20,7 +20,12 @@ struct Process {
 impl Process {
     fn start(space: Space, entry: u64, pid: u64) -> Self {
         // This object retains all pages until the task has left its CR3.
-        let thread = unsafe { scheduler::spawn_user(space.root(), entry, END - 8, pid) }
+        let image = if pid == DESKTOP {
+            DESKTOP_IMAGE
+        } else {
+            INIT_IMAGE
+        };
+        let thread = unsafe { scheduler::spawn_user(space.root(), entry, END - 8, pid, image) }
             .expect("thread slots");
         Self { thread, space }
     }
@@ -68,7 +73,7 @@ fn load(
 
 mod manager;
 use crate::{bsp::Cell, sync::Semaphore};
-use kazuos_abi::{INIT_IMAGE, INIT_PID};
+use kazuos_abi::{DESKTOP, DESKTOP_IMAGE, INIT_IMAGE, INIT_PID};
 pub use manager::{desktop_exited, request};
 
 static STARTED: Cell<bool> = Cell::new(false);

@@ -51,7 +51,10 @@ pub fn user_protection(pt: &arch::paging::Tables, frames: &mut crate::memory::Fr
         .page(frames, END - kazuos_boot_protocol::PAGE, RW, &[])
         .unwrap();
     // Retain the private address space until the faulted thread is reaped.
-    let t = unsafe { crate::scheduler::spawn_user(space.root(), BASE, END - 8, 3) }.unwrap();
+    let t = unsafe {
+        crate::scheduler::spawn_user(space.root(), BASE, END - 8, 3, kazuos_abi::INIT_IMAGE)
+    }
+    .unwrap();
     assert_eq!(crate::scheduler::join(t), u64::MAX);
     assert!(USER_FAULT.load(core::sync::atomic::Ordering::Relaxed));
     space.release(frames);

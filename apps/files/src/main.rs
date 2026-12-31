@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use kazuos_abi::*;
 use kazuos_gui::*;
+use kazuos_runtime::client::desktop_fd;
 use kazuos_runtime::{call, dir_read, file_close, file_open, file_read, ipc_send};
 
 // Read-only file manager over the file syscalls. The initramfs is
@@ -144,7 +145,7 @@ impl Files {
     fn launch(&mut self, app: usize) {
         // The compositor is the launch authority and answers with
         // LAUNCH_RESULT; APP_LAUNCH itself stays desktop-only.
-        ipc_send(DESKTOP, LAUNCH_REQUEST | (app as u64) << 8);
+        let _ = ipc_send(desktop_fd(), LAUNCH_REQUEST | (app as u64) << 8);
         self.status = alloc::format!("Launching {}...", APPS[app]);
     }
     fn open_selected(&mut self) {

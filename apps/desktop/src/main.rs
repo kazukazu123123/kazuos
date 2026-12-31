@@ -79,6 +79,11 @@ pub extern "sysv64" fn _start(_: u64) -> ! {
                 exit(0)
             }
         }
-        call(WAIT_EVENT, screen.next_tick(), 0);
+        let wait = if wm.awaiting_client() {
+            1_000_000
+        } else {
+            screen.next_tick()
+        };
+        call(WAIT_EVENT, wait, 0);
     }
 }

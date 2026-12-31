@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 // Process list and selection adapted from kazuos-legacy/userspace/programs/taskmgr.rs.
 use kazuos_abi::*;
 use kazuos_gui::*;
+use kazuos_runtime::client::desktop_fd;
 use kazuos_runtime::{call, ipc_send};
 
 const END: Rect = Rect(440, 10, 108, 30);
@@ -268,7 +269,7 @@ impl Manager {
                     .iter()
                     .find(|p| Some(p.pid) == self.selected && !p.protected)
             {
-                ipc_send(DESKTOP, END_TASK | p.pid << 8);
+                let _ = ipc_send(desktop_fd(), END_TASK | p.pid << 8);
                 self.selected = None;
             }
         }

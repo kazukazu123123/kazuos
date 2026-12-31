@@ -145,7 +145,8 @@ impl Session<'_> {
         let bytes = space.owned_bytes() + pages * PAGE;
         let thread = interrupts::without_interrupts(|| {
             // The Child owns this CR3 until stop and join complete.
-            let thread = unsafe { scheduler::spawn_user(space.root(), image.entry, END - 8, pid) }?;
+            let thread =
+                unsafe { scheduler::spawn_user(space.root(), image.entry, END - 8, pid, app) }?;
             scheduler::describe(&thread, Some(id), app, bytes);
             Some(thread)
         });
