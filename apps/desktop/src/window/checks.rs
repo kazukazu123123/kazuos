@@ -207,14 +207,32 @@ impl Manager {
         );
         let Rect(x, y, _, _) = self.bounds(taskmgr_id);
         let (x, y) = (x + BORDER, y + TITLE);
-        // Protected first and last rows must be harmless.
-        for row in [0, 1, 2, 6] {
+        // Protected rows (idle, init, desktop) must be harmless.
+        for row in [0, 1, 2] {
             self.click(s, x + 80, y + 60 + 16 * row);
             self.click(s, x + 460, y + 20);
             self.start();
             assert_eq!(self.info_of(manager).0, manager);
             assert_eq!(self.info_of(DESKTOP).0, DESKTOP);
         }
+        // Task Manager is not protected: ending its own row closes
+        // it through the same STOP and reclaim path, and the
+        // singleton can be reacquired by relaunching.
+        self.click(s, x + 80, y + 60 + 16 * 6);
+        self.click(s, x + 460, y + 20);
+        self.start();
+        assert!(self.win(taskmgr_id).is_none());
+        assert_eq!(call(IPC_SEND, manager, STOP).0, NO_PROCESS);
+        self.event(s, Input::Key(62, true));
+        self.start();
+        self.tick();
+        self.start();
+        let taskmgr_id = self.id_of(TASKMGR);
+        assert_eq!(self.focus, Some(taskmgr_id));
+        assert!(self.pid_of(taskmgr_id) > manager);
+        let manager = self.pid_of(taskmgr_id);
+        let Rect(x, y, _, _) = self.bounds(taskmgr_id);
+        let (x, y) = (x + BORDER, y + TITLE);
         let paint = self.pid_of(paint_id);
         self.click(s, x + 80, y + 140);
         self.click(s, x + 460, y + 20);

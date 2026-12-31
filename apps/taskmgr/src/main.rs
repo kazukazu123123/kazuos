@@ -108,7 +108,7 @@ impl Manager {
                 memory,
                 ticks,
                 cpu: None,
-                protected: image >= DESKTOP_IMAGE || image == TASKMGR,
+                protected: image >= DESKTOP_IMAGE,
             });
         }
         self.rows.sort_unstable_by_key(|p| p.pid);

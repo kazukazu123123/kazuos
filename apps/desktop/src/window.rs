@@ -412,11 +412,7 @@ impl Manager {
             if self.win(i).unwrap().app == TASKMGR && msg & 255 == END_TASK {
                 let target = msg >> 8;
                 if target != 0
-                    && let Some(id) = self
-                        .windows
-                        .iter()
-                        .find(|w| w.pid == target && w.app != TASKMGR)
-                        .map(|w| w.id)
+                    && let Some(id) = self.windows.iter().find(|w| w.pid == target).map(|w| w.id)
                 {
                     self.hide(id, true);
                     changed = true;
