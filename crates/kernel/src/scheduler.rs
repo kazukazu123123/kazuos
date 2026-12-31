@@ -40,7 +40,7 @@ struct Task {
     bytes: u64,
     ticks: u64,
     inbox: crate::syscall::Inbox,
-    files: crate::devices::Files,
+    files: crate::fs::Files,
 }
 const EMPTY: Task = Task {
     saved: 0,
@@ -54,7 +54,7 @@ const EMPTY: Task = Task {
     bytes: 0,
     ticks: 0,
     inbox: crate::syscall::Inbox::EMPTY,
-    files: crate::devices::Files::EMPTY,
+    files: crate::fs::Files::EMPTY,
 };
 struct Scheduler {
     current: usize,
@@ -297,7 +297,7 @@ pub fn stop_client(thread: &Thread) {
     })
 }
 
-pub fn files<R>(f: impl FnOnce(&mut crate::devices::Files) -> R) -> R {
+pub fn files<R>(f: impl FnOnce(&mut crate::fs::Files) -> R) -> R {
     RUN.with(|s| f(&mut s.slots[s.current].files))
 }
 pub fn wait_event(ns: u64) {
@@ -373,6 +373,7 @@ pub fn terminate(status: u64) {
         let t = &mut s.slots[s.current];
         t.state = State::Done;
         t.status = status;
+        t.files.clear();
         s.current
     });
     wake(id);

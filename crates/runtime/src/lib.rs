@@ -5,11 +5,52 @@ use kazuos_abi::*;
 
 pub fn call(mut n: u64, a: u64, b: u64) -> (u64, u64, u64) {
     let (x, y);
-    // Register-only INT 80; DEVICE_OPEN and LOG_WRITE borrow bounded user bytes.
+    // Register-only INT 80; FILE_OPEN and LOG_WRITE borrow bounded user bytes.
     unsafe {
         core::arch::asm!("int 0x80",inout("rax")n,in("rdi")a,in("rsi")b,out("rdx")x,out("rcx")y)
     }
     (n, x, y)
+}
+pub fn call3(mut n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64) {
+    let (x, y);
+    unsafe {
+        core::arch::asm!("int 0x80",inout("rax")n,in("rdi")a,in("rsi")b,inout("rdx")c=>x,out("rcx")y)
+    }
+    (n, x, y)
+}
+// Read-only files: the initramfs at the root, plus /dev/input devices
+// for the compositor. Errors are the sentinel codes from kazuos_abi.
+pub fn file_open(path: &str) -> Result<u64, u64> {
+    match call(FILE_OPEN, path.as_ptr() as u64, path.len() as u64).0 {
+        fd if fd < 3 + MAX_FDS as u64 => Ok(fd),
+        error => Err(error),
+    }
+}
+pub fn file_read(fd: u64, buf: &mut [u8]) -> Result<usize, u64> {
+    match call3(FILE_READ, fd, buf.as_mut_ptr() as u64, buf.len() as u64).0 {
+        n if n <= buf.len() as u64 => Ok(n as usize),
+        error => Err(error),
+    }
+}
+pub fn file_close(fd: u64) -> Result<(), u64> {
+    match call(FILE_CLOSE, fd, 0).0 {
+        0 => Ok(()),
+        error => Err(error),
+    }
+}
+// One directory entry per call: name length, kind and size, or None
+// at the end of the directory.
+pub fn dir_read(fd: u64, buf: &mut [u8]) -> Result<Option<(usize, u64, u64)>, u64> {
+    let (n, kind, size) = call3(DIR_READ, fd, buf.as_mut_ptr() as u64, buf.len() as u64);
+    match n {
+        0 => Ok(None),
+        n if n <= buf.len() as u64 => Ok(Some((n as usize, kind, size))),
+        error => Err(error),
+    }
+}
+pub fn file_info(fd: u64) -> Result<(u64, u64), u64> {
+    let (r, kind, size) = call(FILE_INFO, fd, 0);
+    if r == 0 { Ok((kind, size)) } else { Err(r) }
 }
 pub fn exit(n: u64) -> ! {
     // The kernel removes this task before the interrupt returns.

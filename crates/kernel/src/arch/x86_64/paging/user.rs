@@ -34,11 +34,12 @@ fn user_page(addr: u64) -> Option<u64> {
     }
     None
 }
-pub fn copy_path(start: u64, len: u64, out: &mut [u8; 64]) -> Option<&[u8]> {
-    copy_bytes(start, len, out)
-}
 pub fn copy_bytes(start: u64, len: u64, out: &mut [u8]) -> Option<&[u8]> {
-    if start < BASE || start.checked_add(len)? > END || len == 0 || len > out.len() as u64 {
+    if start < BASE
+        || start.checked_add(len)? > BASE + (512 << 30)
+        || len == 0
+        || len > out.len() as u64
+    {
         return None;
     }
     let result = &mut out[..len as usize];
@@ -49,6 +50,31 @@ pub fn copy_bytes(start: u64, len: u64, out: &mut [u8]) -> Option<&[u8]> {
         *byte = unsafe { (p as *const u8).read_volatile() };
     }
     Some(result)
+}
+// Copy kernel bytes into a writable user range. Every page is
+// validated present, user and writable before the first write, so a
+// bad range changes nothing.
+pub fn write_bytes(start: u64, data: &[u8]) -> bool {
+    let Some(end) = start.checked_add(data.len() as u64) else {
+        return false;
+    };
+    if start < BASE || end > BASE + (512 << 30) {
+        return false;
+    }
+    let mut addr = start;
+    while addr < end {
+        match user_page(addr) {
+            Some(entry) if entry & W != 0 => {}
+            _ => return false,
+        }
+        addr = (addr & !(PAGE - 1)) + PAGE;
+    }
+    for (i, byte) in data.iter().enumerate() {
+        let addr = start + i as u64;
+        let p = (user_page(addr).unwrap() & ADDRESS) | (addr & (PAGE - 1));
+        unsafe { (p as *mut u8).write_volatile(*byte) };
+    }
+    true
 }
 // Surface grants, keyed by address space root and window ID. The Space
 // objects stay with the boot task, so the syscall path resolves a grant

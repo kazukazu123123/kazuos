@@ -56,7 +56,7 @@ pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {
     // every other surface is unmapped in this address space.
     let base = grant(0, true);
     assert_eq!(
-        call(DEVICE_OPEN, MOUSE.as_ptr() as u64, MOUSE.len() as u64).0,
+        call(FILE_OPEN, MOUSE.as_ptr() as u64, MOUSE.len() as u64).0,
         DENIED
     );
     assert_eq!(call(APP_LAUNCH, 0, 0).0, DENIED);

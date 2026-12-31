@@ -37,8 +37,8 @@ impl Inbox {
     }
 }
 
-// DEVICE_OPEN and LOG_WRITE copy only bounded private user bytes; no pointer is retained.
-pub fn dispatch(n: u64, a: u64, b: u64) -> (u64, u64, u64, bool) {
+// FILE_OPEN and LOG_WRITE copy only bounded user bytes; no pointer is retained.
+pub fn dispatch(n: u64, a: u64, b: u64, c: u64) -> (u64, u64, u64, bool) {
     let result = match n {
         EXIT => {
             scheduler::terminate(a);
@@ -64,11 +64,9 @@ pub fn dispatch(n: u64, a: u64, b: u64) -> (u64, u64, u64, bool) {
             crate::devices::present();
             0
         }
-        DEVICE_OPEN | DEVICE_READ | DEVICE_CLOSE | INPUT_NEXT_FD => {
-            if scheduler::pid() != DESKTOP {
-                return (DENIED, 0, 0, false);
-            }
-            let (r, x, y) = scheduler::files(|files| files.io(n, a, b));
+        FILE_OPEN | FILE_READ | FILE_CLOSE | DIR_READ | FILE_INFO | INPUT_NEXT_FD => {
+            let pid = scheduler::pid();
+            let (r, x, y) = scheduler::files(|files| files.io(n, a, b, c, pid));
             return (r, x, y, false);
         }
         LOG_WRITE => {

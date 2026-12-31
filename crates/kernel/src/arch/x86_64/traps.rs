@@ -147,7 +147,7 @@ extern "sysv64" fn dispatch(f: &mut Frame) -> u64 {
     let saved = core::ptr::from_mut(f) as u64;
     if f.vector == 0x80 && f.cs & 3 == 3 {
         let (result, from, value, switch) =
-            crate::syscall::dispatch(f.regs[0], f.regs[5], f.regs[4]);
+            crate::syscall::dispatch(f.regs[0], f.regs[5], f.regs[4], f.regs[3]);
         f.regs[0] = result;
         f.regs[3] = from;
         f.regs[2] = value;

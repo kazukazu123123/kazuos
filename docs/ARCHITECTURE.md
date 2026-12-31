@@ -64,7 +64,7 @@ The loader reserves INITRD.CPIO of at most 16 MiB and passes its start and actua
 
 One process has one thread. It owns its own CR3, dedicated four-level tables, and pages; kernel mappings are shared supervisor-only. Switching sets CR3 and TSS.RSP0. The Ring 3 entry has CS=0x33, SS=0x2b, RSP mod 16 = 8, RDI=PID. A normal user exception abnormally terminates that thread, and user-owned pages are freed after join. If the result of the required init pair at boot is invalid, the boot check fails.
 
-The canonical prototype ABI is `crates/abi`. Via DPL 3 `int 0x80`, RAX is the number, RDI/RSI are arguments, and RAX is the result. Only the DEVICE_OPEN path (1 to 64 bytes) and the LOG_WRITE text (at most 512 bytes) are copied from the user's private region. At each page boundary, present / user is checked at every level of the current CR3, and the data is fetched through the direct map. User pointers are not retained.
+The canonical prototype ABI is `crates/abi`. Via DPL 3 `int 0x80`, RAX is the number, RDI/RSI/RDX are arguments, and RAX is the result with payload in RDX/RCX. Only the FILE_OPEN path (at most 256 bytes) and the LOG_WRITE text (at most 512 bytes) are copied in from user memory, and FILE_READ / DIR_READ copy out to a validated writable user range. At each page boundary, present / user (and writable, for copies out) is checked at every level of the current CR3, and the data moves through the direct map. User pointers are not retained.
 
 The user heap starts in a static 64 KiB BSS arena and grows through MEM_ALLOC in 256 KiB chunks (larger allocations request exactly the pages they need). Grown regions stay mapped for reuse until exit, when the kernel reclaims every dynamic heap page of the process, freed or not. The GET_PROCESS_INFO memory figure includes dynamic heap pages.
 
@@ -76,10 +76,11 @@ The user heap starts in a static 64 KiB BSS arena and grows through MEM_ALLOC in
 | 4 IPC_SEND | Sends the 64-bit value in RSI to the destination in RDI. The kernel attaches the source PID |
 | 5 IPC_RECEIVE | Takes the head entry; RDX=source, RCX=value |
 | 6 SURFACE_INFO | RDI=window ID, or 0 for the caller's own writable surface. RDX=surface address, RCX=byte count shifted left by one, plus writability in the low bit. Ungranted returns DENIED |
-| 7 DEVICE_OPEN | RDI=path start, RSI=length. On success RAX=fd (3 to 6); an invalid range returns INVALID, an unknown path NO_FILE |
-| 8 DEVICE_READ / 9 DEVICE_CLOSE | RDI=fd. Reads one event / closes the handle. A closed fd returns BAD_FD |
+| 7 FILE_OPEN | RDI=path start, RSI=length. Opens a read-only initramfs file, a directory, or a /dev/input device (compositor only, else DENIED). On success RAX=fd (3 to 18, at most 16 per process); an invalid path or range returns INVALID, an unknown path NOT_FOUND, a full table TOO_MANY_FILES. Numbers 7 to 9 were DEVICE_OPEN/READ/CLOSE before /dev was unified into the file namespace and are reused, not left as holes |
+| 8 FILE_READ | RDI=fd, RSI=buffer, RDX=length. Copies file bytes and returns the count (0 at EOF, at most 64 KiB per call); a directory returns IS_DIRECTORY. A device returns one 8-byte input record (kind 1 = key: code u16 LE, down flag; kind 2 = mouse: dx, dy i16 LE, buttons), or AGAIN when empty. A closed fd returns BAD_FD |
+| 9 FILE_CLOSE | RDI=fd. Closes the handle; a closed fd returns BAD_FD. All fds are closed when the process exits |
 | 10 WAIT_EVENT | RDI=upper limit in ns. Returns on unread IPC, input (compositor only), or the deadline |
-| 11 INPUT_NEXT_FD | The fd corresponding to the queue head. AGAIN if empty |
+| 11 INPUT_NEXT_FD | Compositor only. The fd corresponding to the queue head. AGAIN if empty |
 | 12 DISPLAY_MODE / 13 DISPLAY_PRESENT | Gets GOP dimensions, stride, and format / notifies that the first frame is complete. Screen transfer itself is Ring 3 |
 | 14 BOOT_CLOCK | The firmware clock at boot. The taskbar uptime uses MONOTONIC_NS |
 | 15 APP_LAUNCH | Desktop only. RDI=window ID (nonzero, desktop-chosen, never reused), RSI=app number. Returns the new PID; a zero or busy ID returns INVALID, a duplicate Task Manager ALREADY_RUNNING, exhausted frames or kernel heap OUT_OF_MEMORY, and other inability to start AGAIN. The launcher shows Out of memory for OUT_OF_MEMORY |
@@ -91,6 +92,8 @@ The user heap starts in a static 64 KiB BSS arena and grows through MEM_ALLOC in
 | 21 MEM_FREE | RDI=address, RSI=page count. Unmaps one exact MEM_ALLOC range of the caller and returns 0. Anything else returns INVALID and changes nothing |
 | 22 SURFACE_RESIZE | Desktop only. RDI=window ID, RSI=client width in the low 32 bits and height in the high 32 bits (at most 4096 by 4096, a kernel sanity cap; the compositor clamps windows to the screen). Grows the window surface at its existing address to back that size and returns 0; the surface never shrinks. An out-of-range size returns INVALID, an unknown window NO_PROCESS, and exhausted frames OUT_OF_MEMORY |
 | 23 MEMORY_INFO | Desktop / taskmgr only. Returns used physical frame bytes in RAX, free frame bytes in RDX and their sum, the usable RAM total, in RCX |
+| 24 DIR_READ | RDI=fd, RSI=name buffer, RDX=buffer length. Writes one entry name per call and returns its length, with the kind in RDX (0 file, 1 directory, 2 device) and the file size in RCX; 0 at the end. A non-directory returns NOT_DIRECTORY |
+| 25 FILE_INFO | RDI=fd. Returns 0 with the kind in RDX and the file size in RCX |
 
 Sending and receiving each use a 16-entry FIFO; success is 0, empty or full is AGAIN, an invalid destination is NO_PROCESS, and an undefined number is UNKNOWN. At boot, two instances of the same Rust ELF (fixed PID 1 and 2) verify independent BSS and an IPC round trip 42 → 43. The boot exchange also uses a one-page shared region and verifies that access to an unpermitted grant and to raw input is denied. After verification, PID 2 and the shared page are reclaimed, and PID 1 waits for the session to end with START_SESSION. PID 0 is the actual idle thread and cannot be an IPC destination.
 
@@ -98,7 +101,7 @@ Sending and receiving each use a 16-entry FIFO; success is 0, empty or full is A
 
 Following the FADT 8042 information, PS/2 translated scancodes (set 1, E0 as bit 8) and 3-byte mouse packets are decoded. Inside the interrupt, at most 32 bytes are processed and queued in a 128-entry kernel queue. If it is full, new events are dropped and counted. Input contents are not logged to serial. On a configuration where initialization fails, a warning is printed and boot continues without input. Pause, mouse wheel, and USB HID are not supported.
 
-This is a minimal device namespace, not a generic VFS. `/dev/input/mouse` returns dx in the low 16 bits of RDX, dy in the next 16 bits (signed, down is positive), and buttons in RCX. `/dev/input/keyboard` returns the code in RDX and the pressed flag in RCX. Each DEVICE_READ consumes only the corresponding kind and returns AGAIN if empty. There is a single queue, read in arrival order via INPUT_NEXT_FD. DEVICE_OPEN / DEVICE_READ / DEVICE_CLOSE / INPUT_NEXT_FD / DISPLAY_MODE / DISPLAY_PRESENT are only for PID 10, which the kernel starts at a fixed PID. PIDs are not dynamically reused.
+The initramfs is mounted read-only at the root: `/bin/init` and the other app ELFs are regular files, directories are implied by path prefixes, and `/dev` and `/dev/input` are virtual directories in the same namespace. Paths must be absolute and at most 256 bytes; duplicate and trailing slashes and `.` components are dropped, `..` pops one component, and popping past the root returns INVALID. There is no write path. `/dev/input/mouse` and `/dev/input/keyboard` open only for PID 10, the compositor, which the kernel starts at a fixed PID; other processes get DENIED. Each FILE_READ on a device consumes one event of that kind as an 8-byte record and returns AGAIN if empty. There is a single queue, read in arrival order via INPUT_NEXT_FD. DISPLAY_MODE / DISPLAY_PRESENT are likewise compositor-only. PIDs are not dynamically reused.
 
 ## Desktop and shared memory
 

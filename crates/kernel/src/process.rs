@@ -113,7 +113,7 @@ impl Init {
     }
 }
 
-fn archive_bytes(info: &BootInfo) -> &[u8] {
+fn archive_bytes(info: &BootInfo) -> &'static [u8] {
     let r = info.initramfs;
     // The validated LoaderData archive is pinned and mapped read-only.
     unsafe { core::slice::from_raw_parts(r.start as *const u8, r.bytes as usize) }
@@ -123,6 +123,7 @@ fn binary<'a>(info: &'a BootInfo, path: &str) -> &'a [u8] {
 }
 
 pub fn run(info: &BootInfo, kernel: &Tables, frames: &mut Frames) -> Init {
+    crate::fs::init(archive_bytes(info));
     let before = frames.stats();
     let elf = binary(info, "bin/init");
     let image = Image::parse_at(elf, BASE, END - BASE - STACK - PAGE).expect("invalid init ELF");

@@ -4,7 +4,7 @@ extern crate alloc;
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use kazuos_abi::*;
 
-use kazuos_runtime::{call, exit};
+use kazuos_runtime::{call, dir_read, exit, file_close, file_info, file_open, file_read};
 
 static PRIVATE: AtomicU64 = AtomicU64::new(0);
 
@@ -15,9 +15,56 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     assert_eq!(call(999, 0, 0).0, UNKNOWN);
     assert_eq!(call(DISPLAY_MODE, 0, 0).0, DENIED);
     assert_eq!(
-        call(DEVICE_OPEN, MOUSE.as_ptr() as u64, MOUSE.len() as u64).0,
+        call(FILE_OPEN, MOUSE.as_ptr() as u64, MOUSE.len() as u64).0,
         DENIED
     );
+    // Read-only initramfs at the root, with /dev as a virtual tree.
+    let fd = file_open("/bin/init").unwrap();
+    assert_eq!(file_info(fd).unwrap().0, FILE_KIND_FILE);
+    let mut magic = [0; 4];
+    assert_eq!(file_read(fd, &mut magic), Ok(4));
+    assert_eq!(&magic, b"\x7fELF");
+    assert_eq!(dir_read(fd, &mut magic), Err(NOT_DIRECTORY));
+    assert_eq!(file_close(fd), Ok(()));
+    assert_eq!(file_read(fd, &mut magic), Err(BAD_FD));
+    let mut names = [[0; 16]; 8];
+    let mut lens = [0; 8];
+    let list = |path: &str, names: &mut [[u8; 16]; 8], lens: &mut [usize; 8]| {
+        let fd = file_open(path).unwrap();
+        assert_eq!(file_info(fd).unwrap().0, FILE_KIND_DIR);
+        let mut count = 0;
+        while let Some((len, _, _)) = dir_read(fd, &mut names[count]).unwrap() {
+            lens[count] = len;
+            count += 1;
+        }
+        assert_eq!(file_read(fd, &mut [0; 4]), Err(IS_DIRECTORY));
+        assert_eq!(file_close(fd), Ok(()));
+        count
+    };
+    let count = list("/", &mut names, &mut lens);
+    let root: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
+    assert!(root.contains(&b"bin".as_slice()) && root.contains(&b"dev".as_slice()));
+    let count = list("/bin/", &mut names, &mut lens);
+    let bin: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
+    for app in [
+        &b"init"[..],
+        b"desktop",
+        b"notes",
+        b"calculator",
+        b"paint",
+        b"taskmgr",
+    ] {
+        assert!(bin.contains(&app), "missing /bin entry");
+    }
+    let count = list("/dev/input", &mut names, &mut lens);
+    let dev: alloc::vec::Vec<&[u8]> = (0..count).map(|i| &names[i][..lens[i]]).collect();
+    assert!(dev.contains(&b"mouse".as_slice()) && dev.contains(&b"keyboard".as_slice()));
+    assert_eq!(file_open("/nope"), Err(NOT_FOUND));
+    assert_eq!(file_open("/../etc"), Err(INVALID));
+    assert_eq!(file_open("bin/init"), Err(INVALID));
+    // Duplicate slashes and inner ".." normalize away.
+    let fd = file_open("//bin/../bin//init").unwrap();
+    assert_eq!(file_close(fd), Ok(()));
     assert_eq!(call(IPC_SEND, 0, 0).0, NO_PROCESS);
     if id == 1 {
         // The peer only replies after the first ping. Exercise FIFO, overflow and empty.

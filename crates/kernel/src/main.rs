@@ -8,6 +8,7 @@ mod arch;
 mod boot;
 mod bsp;
 mod devices;
+mod fs;
 mod hal;
 mod input;
 mod interrupt;

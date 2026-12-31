@@ -1,5 +1,5 @@
 #![no_std]
-// INT 0x80: RAX number, RDI/RSI arguments. Result in RAX, payload in RDX/RCX.
+// INT 0x80: RAX number, RDI/RSI/RDX arguments. Result in RAX, payload in RDX/RCX.
 pub const EXIT: u64 = 0;
 pub const YIELD: u64 = 1;
 pub const GET_PID: u64 = 2;
@@ -7,16 +7,18 @@ pub const MONOTONIC_NS: u64 = 3;
 pub const IPC_SEND: u64 = 4;
 pub const IPC_RECEIVE: u64 = 5;
 pub const SURFACE_INFO: u64 = 6;
-pub const DEVICE_OPEN: u64 = 7;
-pub const DEVICE_READ: u64 = 8;
-pub const DEVICE_CLOSE: u64 = 9;
+// Numbers 7 to 9 were DEVICE_OPEN/READ/CLOSE before /dev was unified
+// into the file namespace; they are reused, not left as holes.
+pub const FILE_OPEN: u64 = 7;
+pub const FILE_READ: u64 = 8;
+pub const FILE_CLOSE: u64 = 9;
 pub const WAIT_EVENT: u64 = 10;
 pub const INPUT_NEXT_FD: u64 = 11;
 pub const KEYBOARD: &str = "/dev/input/keyboard";
 pub const MOUSE: &str = "/dev/input/mouse";
 pub const BAD_FD: u64 = u64::MAX - 4;
 pub const INVALID: u64 = u64::MAX - 5;
-pub const NO_FILE: u64 = u64::MAX - 6;
+pub const NOT_FOUND: u64 = u64::MAX - 6;
 pub const IDLE_PID: u64 = 0;
 pub const INIT_PID: u64 = 1;
 pub const DESKTOP: u64 = 10;
@@ -65,6 +67,17 @@ pub const SURFACE_RESIZE: u64 = 22;
 // Desktop / taskmgr only. Returns used frame bytes in RAX, free frame
 // bytes in RDX and their sum, the usable RAM total, in RCX.
 pub const MEMORY_INFO: u64 = 23;
+// DIR_READ: RDI=fd, RSI=name buffer, RDX=buffer length. Writes one
+// entry name per call and returns its length, with the kind in RDX
+// and the file size in RCX; 0 at the end of the directory.
+// FILE_INFO: RDI=fd. Returns 0 with the kind in RDX and size in RCX.
+pub const DIR_READ: u64 = 24;
+pub const FILE_INFO: u64 = 25;
+pub const FILE_KIND_FILE: u64 = 0;
+pub const FILE_KIND_DIR: u64 = 1;
+pub const FILE_KIND_DEVICE: u64 = 2;
+// Per-process descriptor limit; fds start at 3.
+pub const MAX_FDS: usize = 16;
 pub const SURFACE_MAX_W: u64 = 4096;
 pub const SURFACE_MAX_H: u64 = 4096;
 // Pages backing a w by h ARGB8888 surface.
@@ -92,3 +105,6 @@ pub const AGAIN: u64 = u64::MAX - 2;
 // first". APP_LAUNCH, SURFACE_RESIZE and MEM_ALLOC return it when
 // frames, address space or the kernel heap run out.
 pub const OUT_OF_MEMORY: u64 = u64::MAX - 8;
+pub const IS_DIRECTORY: u64 = u64::MAX - 9;
+pub const NOT_DIRECTORY: u64 = u64::MAX - 10;
+pub const TOO_MANY_FILES: u64 = u64::MAX - 11;
