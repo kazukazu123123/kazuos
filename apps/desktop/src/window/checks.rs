@@ -55,7 +55,19 @@ impl Manager {
             call(KDM_REGISTER_DEVICE, "mine".as_ptr() as u64, 4).0,
             DENIED
         );
-        let rtc = os::file_open(DEV_RTC).unwrap();
+        // The driver registers /dev/rtc asynchronously after
+        // KDM_LOAD; poll until the node appears.
+        let deadline = crate::now() + 5_000_000_000;
+        let rtc = loop {
+            match os::file_open(DEV_RTC) {
+                Ok(fd) => break fd,
+                Err(NOT_FOUND) => {
+                    assert!(crate::now() < deadline, "rtc driver did not register");
+                    call(WAIT_EVENT, 1_000_000, 0);
+                }
+                Err(e) => panic!("open /dev/rtc: {e}"),
+            }
+        };
         assert_eq!(os::file_info(rtc).unwrap().0, FILE_KIND_DEVICE);
         let mut line = [0; 16];
         let count = os::file_read(rtc, &mut line).unwrap();
@@ -147,6 +159,16 @@ impl Manager {
         assert!(!self.start_pressed);
         self.move_to(s, 400, bar, 0);
         assert!(!self.armed_start && self.win(launcher_id).is_some());
+        // Hover alone must ask for a redraw: it only invalidates
+        // the dirty region, and without the redraw request the
+        // highlight never reaches the screen until something
+        // else happens to repaint.
+        self.draw(s);
+        assert!(self.event(s, Input::Mouse((20 - s.x) as i16, (bar - s.y) as i16, 0)));
+        assert!(self.start_hover);
+        self.draw(s);
+        assert!(self.event(s, Input::Mouse((400 - s.x) as i16, (bar - s.y) as i16, 0)));
+        assert!(!self.start_hover);
         // Single-instance, like Task Manager.
         assert_eq!(
             call(APP_LAUNCH, self.next_id as u64, LAUNCHER_APP as u64).0,

@@ -1242,7 +1242,12 @@ impl Manager {
                     return true;
                 }
             }
-            return initial;
+            // Hover invalidation (Start, titlebar buttons, the
+            // context menu) only sets the dirty region. Report
+            // it as a redraw, or the highlight stays unpainted
+            // until some unrelated redraw happens to run. A
+            // right press opening the menu lands here too.
+            return initial || self.dirty.is_some();
         };
         if b & (BUTTON_LEFT | BUTTON_RIGHT) == 0 {
             self.capture = None
@@ -1256,7 +1261,7 @@ impl Manager {
         self.win_mut(i)
             .unwrap()
             .enqueue(pointer(x - client.0, y - client.1, b));
-        initial
+        initial || self.dirty.is_some()
     }
     fn resize(&mut self, i: usize, edges: u8, start: Rect, dx: i32, dy: i32, s: &Screen) {
         let win = self.win(i).unwrap();
