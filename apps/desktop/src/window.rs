@@ -284,10 +284,26 @@ impl Window {
     }
 }
 
+// One stacking entry collected for a single recomposition, so
+// the occlusion scan compares plain rectangles instead of
+// searching the window list for every pair of windows.
+#[derive(Clone, Copy)]
+struct SceneEntry {
+    id: usize,
+    bounds: Rect,
+    // The launcher, or a window whose displayed frame is fully
+    // opaque. Only these may occlude windows below them.
+    opaque: bool,
+}
+
 pub struct Manager {
     windows: Vec<Window>,
     launcher: Rect,
     order: Vec<usize>,
+    // Scratch space for draw, kept across frames so recompositing
+    // does not allocate. Launch reserves its slot fallibly along
+    // with the window and stacking slots.
+    scene: Vec<SceneEntry>,
     focus: Option<usize>,
     tasks: Tasks,
     next_id: usize,
@@ -314,6 +330,7 @@ impl Manager {
             windows: Vec::new(),
             launcher: Rect((s.w as i32 - 240) / 2, (s.h as i32 - 200) / 2, 240, 200),
             order: alloc::vec![LAUNCHER],
+            scene: Vec::with_capacity(1),
             focus: Some(LAUNCHER),
             tasks: Tasks::new(s.w as i32, s.h as i32),
             next_id: 1,
@@ -332,11 +349,16 @@ impl Manager {
             error: None,
         }
     }
+    // Window IDs count upward and windows are only appended and
+    // removed, so the list stays sorted by ID and lookup is a
+    // binary search instead of a scan over every open window.
     fn win(&self, id: usize) -> Option<&Window> {
-        self.windows.iter().find(|w| w.id == id)
+        let at = self.windows.binary_search_by_key(&id, |w| w.id).ok()?;
+        Some(&self.windows[at])
     }
     fn win_mut(&mut self, id: usize) -> Option<&mut Window> {
-        self.windows.iter_mut().find(|w| w.id == id)
+        let at = self.windows.binary_search_by_key(&id, |w| w.id).ok()?;
+        Some(&mut self.windows[at])
     }
     fn bounds(&self, id: usize) -> Rect {
         if id == LAUNCHER {
@@ -504,11 +526,14 @@ impl Manager {
             return Label::format(format_args!("KazuOS"));
         }
         let w = self.win(id).unwrap();
-        if self
+        let duplicate = self
             .windows
             .iter()
-            .any(|other| other.pid != w.pid && other.app == w.app)
-        {
+            .any(|other| other.pid != w.pid && other.app == w.app);
+        Self::window_label(w, duplicate)
+    }
+    fn window_label(w: &Window, duplicate: bool) -> Label<32> {
+        if duplicate {
             Label::format(format_args!("{} #{}", TITLES[w.app], w.pid))
         } else {
             Label::format(format_args!("{}", TITLES[w.app]))
@@ -544,6 +569,10 @@ impl Manager {
         if !prepare_snapshot(&mut snapshot, (w * h) as usize)
             || self.windows.try_reserve(1).is_err()
             || self.order.try_reserve(1).is_err()
+            || self
+                .scene
+                .try_reserve((self.order.len() + 1).saturating_sub(self.scene.len()))
+                .is_err()
             || !self.tasks.reserve()
         {
             self.error = Some("Out of memory");
@@ -947,21 +976,51 @@ impl Manager {
         let taskbar = region.intersects(s.taskbar());
         let mut c = Canvas::new(s.pixels, s.w as i32, s.h as i32);
         c.clip = region;
-        for (z, &i) in self.order.iter().enumerate() {
-            if !self.visible(i) || !self.bounds(i).intersects(region) {
-                continue;
+        // Collect the stacking entries that can touch the region
+        // once, in order. An occluder covering a window inside the
+        // region intersects the region itself, so filtering here
+        // does not change the occlusion result, and the scan below
+        // compares rectangles instead of searching the window list
+        // for every pair. Per-app counts likewise keep title
+        // labels from rescanning every window.
+        let mut counts = [0usize; APPS.len()];
+        for w in &self.windows {
+            counts[w.app] += 1;
+        }
+        self.scene.clear();
+        for &i in &self.order {
+            let entry = if i == LAUNCHER {
+                SceneEntry {
+                    id: i,
+                    bounds: self.launcher,
+                    opaque: true,
+                }
+            } else {
+                let Some(w) = self.win(i) else { continue };
+                if !w.visible {
+                    continue;
+                }
+                SceneEntry {
+                    id: i,
+                    bounds: w.bounds,
+                    opaque: w.fully_opaque(),
+                }
+            };
+            if entry.bounds.intersects(region) {
+                self.scene.push(entry);
             }
+        }
+        for z in 0..self.scene.len() {
+            let entry = self.scene[z];
+            let (i, r) = (entry.id, entry.bounds);
             // A window fully covered by an opaque window above it
             // contributes nothing to the scene. A transparent surface
             // above it lets it show through, so it must still draw.
-            let r = self.bounds(i);
-            let covered = self.order[z + 1..].iter().any(|&above| {
-                if !self.visible(above)
-                    || (above != LAUNCHER && !self.win(above).unwrap().fully_opaque())
-                {
+            let covered = self.scene[z + 1..].iter().any(|above| {
+                if !above.opaque {
                     return false;
                 }
-                let a = self.bounds(above);
+                let a = above.bounds;
                 a.0 <= r.0 && a.1 <= r.1 && a.0 + a.2 >= r.0 + r.2 && a.1 + a.3 >= r.1 + r.3
             });
             if covered {
@@ -976,24 +1035,23 @@ impl Manager {
                     self.label(i).text(),
                     true,
                 );
-            } else if !self.win(i).unwrap().style.borderless {
-                let titlebar = self.win(i).unwrap().style.titlebar;
-                shell::frame(
-                    &mut c,
-                    r,
-                    i,
-                    self.focus == Some(i),
-                    self.label(i).text(),
-                    titlebar,
-                );
-            }
-            if i == LAUNCHER {
                 shell::launcher(&mut c, r, self.pressed);
                 if let Some(error) = self.error {
                     c.text(r.0 + 15, r.1 + 174, 0xa02020, error)
                 }
             } else {
-                self.win(i).unwrap().draw(&mut c, r)
+                let w = self.win(i).unwrap();
+                if !w.style.borderless {
+                    shell::frame(
+                        &mut c,
+                        r,
+                        i,
+                        self.focus == Some(i),
+                        Self::window_label(w, counts[w.app] > 1).text(),
+                        w.style.titlebar,
+                    );
+                }
+                w.draw(&mut c, r)
             }
         }
         if taskbar {
