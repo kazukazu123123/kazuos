@@ -31,9 +31,9 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     assert_eq!(dir_read(fd, &mut magic), Err(NOT_DIRECTORY));
     assert_eq!(file_close(fd), Ok(()));
     assert_eq!(file_read(fd, &mut magic), Err(BAD_FD));
-    let mut names = [[0; 16]; 8];
-    let mut lens = [0; 8];
-    let list = |path: &str, names: &mut [[u8; 16]; 8], lens: &mut [usize; 8]| {
+    let mut names = [[0; 16]; 12];
+    let mut lens = [0; 12];
+    let list = |path: &str, names: &mut [[u8; 16]; 12], lens: &mut [usize; 12]| {
         let fd = file_open(path).unwrap();
         assert_eq!(file_info(fd).unwrap().0, FILE_KIND_DIR);
         let mut count = 0;
@@ -58,6 +58,7 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
         b"paint",
         b"taskmgr",
         b"files",
+        b"launcher",
     ] {
         assert!(bin.contains(&app), "missing /bin entry");
     }
@@ -139,10 +140,12 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
     assert_eq!(ipc_create("win-999"), Err(DENIED));
     assert_eq!(ipc_create("Bad Name"), Err(INVALID));
     assert_eq!(ipc_open("no-such-channel"), Err(NOT_FOUND));
-    // Closing the creator removes the name.
-    let temp = ipc_create("init-temp").unwrap();
+    // Closing the creator removes the name. The name carries
+    // the ID: both boot instances run this at once.
+    let temp_name = alloc::format!("init-temp-{id}");
+    let temp = ipc_create(&temp_name).unwrap();
     assert_eq!(ipc_close(temp), Ok(()));
-    assert_eq!(ipc_open("init-temp"), Err(NOT_FOUND));
+    assert_eq!(ipc_open(&temp_name), Err(NOT_FOUND));
     assert_eq!(ipc_close(temp), Err(BAD_FD));
     if id == 1 {
         // Exercise FIFO order, overflow, empty and sender identity

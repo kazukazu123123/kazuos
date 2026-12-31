@@ -1,0 +1,16 @@
+[package]
+name = "launcher"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+build = "../build.rs"
+
+[[bin]]
+name = "launcher"
+test = false
+bench = false
+
+[dependencies]
+kazuos_abi = { path = "../../crates/abi" }
+kazuos_gui = { path = "../../crates/gui" }
+kazuos_runtime = { path = "../../crates/runtime", features = ["client"] }

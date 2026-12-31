@@ -86,11 +86,12 @@ pub const CALCULATOR: usize = 1;
 pub const PAINT_APP: usize = 2;
 pub const TASKMGR: usize = 3;
 pub const FILES: usize = 4;
+pub const LAUNCHER_APP: usize = 5;
 // Image indices for processes that are not launchable applications. These
 // share the image field of GET_PROCESS_INFO results, not window IDs.
-pub const DESKTOP_IMAGE: usize = 5;
-pub const INIT_IMAGE: usize = 6;
-pub const IDLE_IMAGE: usize = 7;
+pub const DESKTOP_IMAGE: usize = 6;
+pub const INIT_IMAGE: usize = 7;
+pub const IDLE_IMAGE: usize = 8;
 pub const APP_LAUNCH: u64 = 22;
 pub const APP_TERMINATE: u64 = 23;
 pub const GET_PROCESS_INFO: u64 = 24;

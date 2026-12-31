@@ -1,6 +1,6 @@
 # KazuOS
 
-A desktop OS for x86-64 and UEFI, written in Rust nightly. **Four GUI apps can be launched individually from the Ring 3 desktop.** There is no fixed limit on the number of windows; how many can be open at once is bounded by physical memory. Memory management and interrupt handling live in a custom, mostly monolithic kernel, while compositing, window management, and input dispatch run in user space. Binary compatibility with the old [KazuOS](https://github.com/kazukazu123123/kazuos-legacy) ABI or with other operating systems is not a goal.
+A desktop OS for x86-64 and UEFI, written in Rust nightly. **Five GUI apps can be launched individually from the Ring 3 desktop.** There is no fixed limit on the number of windows; how many can be open at once is bounded by physical memory. Memory management and interrupt handling live in a custom, mostly monolithic kernel, while compositing, window management, and input dispatch run in user space. Binary compatibility with the old [KazuOS](https://github.com/kazukazu123123/kazuos-legacy) ABI or with other operating systems is not a goal.
 
 ## Running
 
@@ -11,13 +11,14 @@ cargo os-build
 cargo os-run
 ```
 
-Boot is complete when the initialization log gives way to the grid-pattern wallpaper and the KazuOS launcher in the center. **KazuOS READY** is printed to the serial console after the first frame is drawn. To check boot without a display, use `cargo os-run --smoke`. Close the QEMU window to exit.
+Boot is complete when the initialization log gives way to the grid-pattern wallpaper and the taskbar. Click KazuOS on the taskbar to open the launcher. **KazuOS READY** is printed to the serial console after the first frame is drawn. To check boot without a display, use `cargo os-run --smoke`. Close the QEMU window to exit.
 
 ### Using the desktop
 
 | Action | Result |
 | --- | --- |
-| KazuOS on the taskbar, or the left Windows key | Bring the launcher to the front |
+| KazuOS on the taskbar | Open the launcher, or close it if it is already open |
+| Left Windows key | Open the launcher, or bring it to the front |
 | F1 / F2 / F3 | Open Notes / Calculator / Paint, each as a new process |
 | F4 / Ctrl + Shift + Esc | Open Task Manager, or restore and raise it if it is already running |
 | Drag a title bar | Move the window. The titlebar buttons minimize, maximize or restore, and close (red x) |
@@ -25,7 +26,7 @@ Boot is complete when the initialization log gives way to the grid-pattern wallp
 | Alt + Tab / Alt + F4 | Switch between visible apps / close the current app. Use the mouse if the host captures these keys |
 | ^ / v on the taskbar (narrow screens only) | Switch to the previous / next page |
 
-The `kazuos-legacy` desktop, ported to the current Ring 3 environment. Click an app name in the launcher to open it. The `up` value at the right end of the taskbar is the time since boot.
+The `kazuos-legacy` desktop, ported to the current Ring 3 environment. The launcher is its own process, split out of the compositor; the taskbar stays in the desktop. Click an app name in the launcher, or select it with the arrow keys and press Enter, to open it. The `up` value at the right end of the taskbar is the time since boot.
 
 Notes supports appending ASCII text, newlines, and deleting from the end on a US keyboard layout (up to 1024 bytes). Calculator does integer arithmetic. In Paint, pick a color and draw by dragging with the left button. **There is no save feature.** Minimizing keeps the PID and contents; closing sends STOP and ends the process, force-terminating it after a 5 second grace period if it does not exit itself. The window stays visible, with a dimmed titlebar, during the grace period. Relaunching starts with a new PID and initial state.
 
@@ -35,9 +36,9 @@ Files is a read-only file manager over the initramfs at the root, with `/dev` as
 
 Device files live under `/dev` in the same namespace: `/dev/input/mouse` and `keyboard` for the compositor, and the writable `/dev/null` and `/dev/zero`. Regular files are read-only; FILE_WRITE and FILE_IOCTL act on device fds. Ring 3 driver modules (KDM) claim ports, IRQs, and MMIO ranges from the kernel exclusively; only allowlisted driver images may claim, and init's selftest exercises the mechanism against the RTC ports. There is no catalog driver yet, and PS/2 stays in the kernel.
 
-Each of `apps/{init,desktop,notes,calculator,paint,taskmgr,files}` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
+Each of `apps/{init,desktop,notes,calculator,paint,taskmgr,files,launcher}` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
 
-Notes, Calculator, Paint, and Files can each be opened multiple times, with no fixed limit on the total number of windows. When the same app is open more than once, `#PID` is appended to its title and taskbar entry. Click the taskbar to return to an existing window. Task Manager is limited to a single instance.
+Notes, Calculator, Paint, and Files can each be opened multiple times, with no fixed limit on the total number of windows. When the same app is open more than once, `#PID` is appended to its title and taskbar entry. Click the taskbar to return to an existing window. Task Manager and the Launcher are each limited to a single instance.
 
 ```sh
 cargo os-test

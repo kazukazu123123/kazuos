@@ -45,9 +45,10 @@ pub const POINTER: u64 = 6;
 pub const SET_BLUR: u64 = 7;
 // Client to compositor: style bits in bits 8 and up.
 pub const SET_STYLE: u64 = 8;
-// Files to compositor: launch the app index in bits 8 and up. The
+// Files or Launcher to compositor: launch the app index in
+// bits 8 and up. The
 // compositor stays the launch authority, so APP_LAUNCH remains
-// desktop-only and Files needs no extra kernel permission. The
+// desktop-only and neither needs extra kernel permission. The
 // compositor answers the requesting window with LAUNCH_RESULT and
 // a result code in bits 8 and up: 0 on success, otherwise the
 // error code APP_LAUNCH returned, such as OUT_OF_MEMORY.
@@ -95,7 +96,14 @@ pub const WHITE: u32 = 0xffffff;
 pub const INK: u32 = 0;
 pub const PANEL: u32 = 0xe8e8e8;
 pub const ACCENT: u32 = 0x2860c0;
-pub const TITLES: [&str; 5] = ["Notes", "Calculator", "Paint", "Task Manager", "Files"];
+pub const TITLES: [&str; 6] = [
+    "Notes",
+    "Calculator",
+    "Paint",
+    "Task Manager",
+    "Files",
+    "Launcher",
+];
 
 // Pointer coordinates are client-relative and signed: while a
 // press is captured by a window, dragging outside it reports

@@ -1,11 +1,12 @@
 // Window decoration and taskbar geometry adapted from kazuos-legacy's gui.rs.
-use alloc::vec;
 use alloc::vec::Vec;
 use kazuos_gui::*;
 
-// The launcher uses a desktop-local ID that can never collide with a
-// client window ID, which count upward from 1.
-pub const LAUNCHER: usize = usize::MAX;
+// The taskbar Start button reports this desktop-local ID, which
+// can never collide with a client window ID (those count upward
+// from 1). The launcher itself is a separate process now; the
+// button toggles its window.
+pub const START: usize = usize::MAX;
 pub const BORDER: i32 = 4;
 pub const TITLE: i32 = 28;
 pub const TASKBAR: i32 = 40;
@@ -49,7 +50,6 @@ pub fn button_at(r: Rect, buttons: u64, x: i32, y: i32) -> Option<u64> {
 pub fn frame(
     c: &mut Canvas,
     r: Rect,
-    i: usize,
     active: bool,
     title: &str,
     titlebar: bool,
@@ -79,9 +79,6 @@ pub fn frame(
         if active && !closing { WHITE } else { 0xced6e0 },
         title,
     );
-    if i == LAUNCHER {
-        return;
-    }
     for which in [WND_BTN_MIN, WND_BTN_MAX, WND_BTN_CLOSE] {
         let Some(b) = button_rect(r, buttons, which) else {
             continue;
@@ -123,36 +120,6 @@ pub fn frame(
         }
     }
 }
-pub fn button(r: Rect, i: usize) -> Rect {
-    Rect(r.0 + BORDER + 11, r.1 + TITLE + 12 + 32 * i as i32, 150, 24)
-}
-pub fn launcher(c: &mut Canvas, r: Rect, pressed: Option<usize>, hover: Option<usize>) {
-    c.rect(
-        Rect(
-            r.0 + BORDER,
-            r.1 + TITLE,
-            r.2 - 2 * BORDER,
-            r.3 - TITLE - BORDER,
-        ),
-        PANEL,
-    );
-    for (i, label) in TITLES.iter().enumerate() {
-        let b = button(r, i);
-        c.framed(
-            b,
-            INK,
-            if pressed == Some(i) {
-                0x909090
-            } else if hover == Some(i) {
-                0xe2e2e2
-            } else {
-                0xc8c8c8
-            },
-        );
-        c.text(b.0 + 8, b.1 + 5, INK, label);
-    }
-}
-
 // Delay writes by one radius so we can subtract the original pixels
 // from the rolling sum without allocating a second taskbar image.
 fn blur_line(p: &mut [u32], stride: usize, n: usize) {
@@ -251,9 +218,11 @@ pub struct Tasks {
 impl Tasks {
     pub fn new(w: i32, h: i32) -> Self {
         let room = w - CLOCK_W - PAD;
-        let per_page = ((room - PAGER - 4) / SLOT).max(1) as usize;
+        // One slot is always the Start button; the rest page
+        // through the open windows.
+        let per_page = (((room - PAGER - 4) / SLOT) - 1).max(1) as usize;
         Self {
-            ids: vec![LAUNCHER],
+            ids: Vec::new(),
             page: 0,
             per_page,
             top: h - TASKBAR,
@@ -277,7 +246,7 @@ impl Tasks {
     pub fn close(&mut self, i: usize) {
         let pos = self.ids.iter().position(|&id| id == i).unwrap();
         self.ids.remove(pos);
-        self.page = self.page.min((self.len() - 1) / self.per_page);
+        self.page = self.page.min(self.len().saturating_sub(1) / self.per_page);
     }
     fn buttons(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
         self.ids[..]
@@ -288,11 +257,22 @@ impl Tasks {
             .map(|(j, &id)| {
                 (
                     id,
-                    Rect(PAD + j as i32 * SLOT, self.top + 5, SLOT - 4, TASKBAR - 10),
+                    Rect(
+                        PAD + (j as i32 + 1) * SLOT,
+                        self.top + 5,
+                        SLOT - 4,
+                        TASKBAR - 10,
+                    ),
                 )
             })
     }
+    fn start_rect(&self) -> Rect {
+        Rect(PAD, self.top + 5, SLOT - 4, TASKBAR - 10)
+    }
     pub fn click(&mut self, x: i32, y: i32) -> Option<usize> {
+        if self.start_rect().contains(x, y) {
+            return Some(START);
+        }
         if self.len() > self.per_page && (self.pager_x..self.pager_x + PAGER).contains(&x) {
             if y < self.top + TASKBAR / 2 {
                 self.page = self.page.saturating_sub(1)
@@ -305,8 +285,34 @@ impl Tasks {
             .find(|(_, r)| r.contains(x, y))
             .map(|(id, _)| id)
     }
-    pub fn draw(&self, c: &mut Canvas, focus: Option<usize>, title: impl Fn(usize) -> Label<32>) {
+    pub fn draw(
+        &self,
+        c: &mut Canvas,
+        focus: Option<usize>,
+        launcher: Option<usize>,
+        title: impl Fn(usize) -> Label<32>,
+    ) {
         glass(c);
+        // The Start button opens the launcher process, or closes
+        // it when it is already open. It lights while the
+        // launcher window has focus.
+        let start = self.start_rect();
+        if focus.is_some() && focus == launcher {
+            c.glass(start, 0, 0x4c8ce0, 150);
+            c.rect(Rect(start.0, start.1 + start.3 - 2, start.2, 2), 0x80b4ff);
+        } else {
+            c.glass(start, 0, 0x384456, 70);
+        }
+        c.text(
+            start.0 + 6,
+            start.1 + (start.3 - GLYPH_H) / 2,
+            if focus.is_some() && focus == launcher {
+                WHITE
+            } else {
+                0xc6d0dc
+            },
+            "KazuOS",
+        );
         for (id, r) in self.buttons() {
             let active = focus == Some(id);
             if active {

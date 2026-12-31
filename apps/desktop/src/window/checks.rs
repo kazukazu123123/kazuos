@@ -8,6 +8,12 @@ impl Manager {
             .map(|w| w.id)
             .unwrap()
     }
+    // Launcher app button geometry, matching apps/launcher:
+    // side margin 16, top 12, rows 32 apart, height 24.
+    fn launcher_button(&self, i: usize) -> Rect {
+        let r = self.bounds(self.launcher_id().unwrap());
+        Rect(r.0 + BORDER + 16, r.1 + TITLE + 12 + 32 * i as i32, 200, 24)
+    }
     fn pid_of(&self, id: usize) -> u64 {
         self.win(id).map_or(0, |w| w.pid)
     }
@@ -68,7 +74,11 @@ impl Manager {
         self.verify_idle();
     }
     pub fn check(&mut self, s: &mut Screen) {
-        // The first real click opened Notes; the second may have cleared focus.
+        // The real QMP input opened the launcher process from
+        // the taskbar Start button and launched Notes from it;
+        // there is no built-in launcher panel anymore.
+        let bar = s.h as i32 - 20;
+        let launcher_id = self.id_of(LAUNCHER_APP);
         let notes_id = self.id_of(NOTES);
         assert!(self.visible(notes_id));
         self.check_label(notes_id, 12, 39, "a", INK, WHITE);
@@ -88,25 +98,51 @@ impl Manager {
         assert!(win.visible && win.closing_deadline.is_some());
         self.start();
         assert!(self.win(notes_id).is_none());
+        // The Start button toggles the launcher closed.
+        self.click(s, 20, bar);
+        self.start();
+        assert!(self.win(launcher_id).is_none());
         self.verify_idle();
+        // And opens it again as a fresh process.
+        self.click(s, 20, bar);
+        self.start();
+        let launcher_id = self.id_of(LAUNCHER_APP);
+        assert_eq!(self.focus, Some(launcher_id));
+        self.check_label(launcher_id, 24, 17, "Notes", INK, 0xc8c8c8);
+        // Single-instance, like Task Manager.
+        assert_eq!(
+            call(APP_LAUNCH, self.next_id as u64, LAUNCHER_APP as u64).0,
+            ALREADY_RUNNING
+        );
 
         // Releasing on a different button must not open either application.
-        let notes = shell::button(self.launcher, 0);
-        let calc = shell::button(self.launcher, 1);
+        let notes = self.launcher_button(NOTES);
+        let calc = self.launcher_button(CALCULATOR);
         self.move_to(s, notes.0 + 8, notes.1 + 8, 1);
+        self.start();
         self.move_to(s, calc.0 + 8, calc.1 + 8, 0);
-        assert!(self.windows.is_empty());
+        self.start();
+        assert_eq!(self.windows.len(), 1);
         self.click(s, notes.0 + 8, notes.1 + 8);
+        self.start();
         let notes_id = self.id_of(NOTES);
         assert_eq!(self.focus, Some(notes_id));
         let second = self.pid_of(notes_id);
         assert!(second > first);
         assert_eq!(call(APP_TERMINATE, notes_id as u64, first).0, NO_PROCESS);
         assert_eq!(self.info_of(second).0, second);
-        let bar = s.h as i32 - 20;
+        // Toggle the launcher closed and open again; the new
+        // instance is the one that launches Calculator below.
         self.click(s, 20, bar);
-        assert_eq!(self.focus, Some(LAUNCHER));
+        self.start();
+        assert!(self.win(launcher_id).is_none());
+        self.click(s, 20, bar);
+        self.start();
+        let launcher_id = self.id_of(LAUNCHER_APP);
+        assert_eq!(self.focus, Some(launcher_id));
+        let calc = self.launcher_button(CALCULATOR);
         self.click(s, calc.0 + 8, calc.1 + 8);
+        self.start();
         let calc_id = self.id_of(CALCULATOR);
         assert_eq!(self.focus, Some(calc_id));
         for (code, down) in [
@@ -146,12 +182,14 @@ impl Manager {
         let (px, py, pb) = coords(last);
         assert!(px >= win.size.0 && py >= win.size.1 && pb & 1 == 0);
 
-        // Stable taskbar order: launcher, Notes, then Calculator. Buttons
-        // are 136 px apart starting at x=6, so centers sit at 73/209/345
-        // for the first three entries; the exact window IDs do not matter.
-        self.click(s, 345, bar);
+        // Stable taskbar order: Start, Notes, Launcher, then
+        // Calculator (the launcher was toggled closed and
+        // reopened after Notes). Buttons are 136 px apart
+        // starting at x=6, so centers sit at 73/209/345/481;
+        // the exact window IDs do not matter.
+        self.click(s, 481, bar);
         assert!(!self.visible(calc_id) && self.pid_of(calc_id) != 0);
-        self.click(s, 345, bar);
+        self.click(s, 481, bar);
         assert_eq!(self.focus, Some(calc_id));
         // Titlebar buttons: maximize fills the screen above the
         // taskbar, clicking again restores the previous bounds,
@@ -171,7 +209,7 @@ impl Manager {
         let min_btn = shell::button_rect(before, WND_BTN_ALL, WND_BTN_MIN).unwrap();
         self.click(s, min_btn.0 + 5, min_btn.1 + 5);
         assert!(!self.visible(calc_id) && self.pid_of(calc_id) != 0);
-        self.click(s, 345, bar);
+        self.click(s, 481, bar);
         assert_eq!(self.focus, Some(calc_id));
         self.click(s, 209, bar);
         assert_eq!(self.focus, Some(notes_id));
@@ -191,12 +229,12 @@ impl Manager {
 
         self.event(s, Input::Key(56, true));
         self.event(s, Input::Key(15, true));
-        assert_eq!(self.focus, Some(LAUNCHER));
+        assert_eq!(self.focus, Some(launcher_id));
         self.draw(s);
-        let r = self.launcher;
+        let r = self.bounds(launcher_id);
         assert_eq!(s.pixels[r.1 as usize * s.w + r.0 as usize], ACCENT | OPAQUE);
         self.event(s, Input::Key(56, false));
-        let task = shell::button(r, TASKMGR);
+        let task = self.launcher_button(TASKMGR);
         self.click(s, task.0 + 6, task.1 + 6);
         self.start();
         // A plain PAINT, such as the launch or a resize PAINT, only
@@ -218,7 +256,7 @@ impl Manager {
                 pid > DESKTOP && bytes > surface_pages(sw as u64, sh as u64) * 4096 && ticks > 0
             );
         }
-        for (row, name) in [(0, "idle"), (1, "init"), (2, "desktop"), (5, "paint")] {
+        for (row, name) in [(0, "idle"), (1, "init"), (2, "desktop"), (6, "paint")] {
             // Image column x matches COL_IMAGE in the task manager.
             self.check_label(taskmgr_id, 320, 53 + 16 * row, name, 0xe6ebf0, 0x161c26);
         }
@@ -243,7 +281,7 @@ impl Manager {
         // Task Manager is not protected: ending its own row closes
         // it through the same STOP and reclaim path, and the
         // singleton can be reacquired by relaunching.
-        self.click(s, x + 80, y + 60 + 16 * 6);
+        self.click(s, x + 80, y + 60 + 16 * 7);
         self.click(s, x + 460, y + 20);
         self.start();
         assert!(self.win(taskmgr_id).is_none());
@@ -262,7 +300,7 @@ impl Manager {
         let Rect(x, y, _, _) = self.bounds(taskmgr_id);
         let (x, y) = (x + BORDER, y + TITLE);
         let paint = self.pid_of(paint_id);
-        self.click(s, x + 80, y + 140);
+        self.click(s, x + 80, y + 156);
         self.click(s, x + 460, y + 20);
         self.start();
         assert!(self.win(paint_id).is_none());
@@ -272,7 +310,7 @@ impl Manager {
         // tick drops the ended process from the rows.
         self.tick();
         self.start();
-        self.check_label(taskmgr_id, 320, 133, "taskmgr", 0xe6ebf0, 0x161c26);
+        self.check_label(taskmgr_id, 320, 149, "taskmgr", 0xe6ebf0, 0x161c26);
         self.event(s, Input::Key(61, true));
         self.start();
         let paint_id = self.id_of(PAINT_APP);
@@ -470,7 +508,7 @@ impl Manager {
         for code in [1, 42, 29] {
             self.event(s, Input::Key(code, false));
         }
-        // Files opens from the launcher, not F5. It lists the
+        // Files opens from the launcher process, not F5. It lists the
         // root, enters /bin on a double click, launches a catalog
         // binary from the right-click menu, and returns with the
         // Back button. Row geometry matches apps/files: list top
@@ -480,7 +518,8 @@ impl Manager {
         assert!(self.windows.iter().all(|w| w.app != FILES));
         self.event(s, Input::Key(0x15b, true));
         self.start();
-        let files_button = shell::button(self.launcher, FILES);
+        assert_eq!(self.focus, self.launcher_id());
+        let files_button = self.launcher_button(FILES);
         self.click(s, files_button.0 + 6, files_button.1 + 6);
         self.start();
         let files_id = self.id_of(FILES);
@@ -581,14 +620,17 @@ impl Manager {
         for i in 0..12 {
             tasks.open(i)
         }
+        // The first slot is always Start; two task buttons fit
+        // beside it at this width and the rest page.
         tasks.reveal(2);
-        assert_eq!(tasks.click(20, 460), Some(2));
+        assert_eq!(tasks.click(20, 460), Some(START));
+        assert_eq!(tasks.click(209, 460), Some(2));
         tasks.click(528, 450);
-        assert_eq!(tasks.click(20, 460), Some(LAUNCHER));
+        assert_eq!(tasks.click(209, 460), Some(0));
         tasks.click(528, 470);
-        assert_eq!(tasks.click(20, 460), Some(2));
+        assert_eq!(tasks.click(209, 460), Some(2));
         tasks.click(528, 470);
-        assert_eq!(tasks.click(20, 460), Some(5));
+        assert_eq!(tasks.click(209, 460), Some(4));
     }
 
     fn check_instances(&mut self, s: &mut Screen) {
@@ -616,11 +658,10 @@ impl Manager {
         assert_eq!(self.info_of(original).0, original);
         let taskmgr_id = self.id_of(TASKMGR);
         self.hide(taskmgr_id, true);
-        // Memory exhaustion has its own code and message, distinct
-        // from the transient AGAIN the queues return.
+        // Memory exhaustion has its own code, distinct from the
+        // transient AGAIN the queues return. The launcher shows
+        // it as Out of memory from LAUNCH_RESULT.
         assert_ne!(OUT_OF_MEMORY, AGAIN);
-        assert_eq!(launch_error(OUT_OF_MEMORY), "Out of memory");
-        assert_eq!(launch_error(AGAIN), "Cannot start application");
         // Open well past the old seven-client limit, the 33-window
         // desktop heap limit, and the 192 surface-slot layout limit:
         // two hundred client windows plus the task manager must all
@@ -628,7 +669,7 @@ impl Manager {
         while self.windows.len() < 200 {
             self.event(s, Input::Key(60, true));
             self.start();
-            assert!(self.error.is_none(), "window limit still enforced");
+            assert_eq!(self.win(self.focus.unwrap()).unwrap().app, CALCULATOR);
         }
         assert_eq!(self.windows.len(), 200);
         self.event(s, Input::Key(62, true));

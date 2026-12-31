@@ -1,4 +1,4 @@
-use crate::shell::{self, BORDER, LAUNCHER, TASKBAR, TITLE, Tasks};
+use crate::shell::{self, BORDER, START, TASKBAR, TITLE, Tasks};
 use crate::{
     input::Input,
     os::{self, call},
@@ -14,16 +14,6 @@ const QUEUE: usize = 64;
 const EDGE: i32 = 6;
 const MIN_W: i32 = 160;
 const MIN_H: i32 = 100;
-// The launcher distinguishes memory exhaustion, where closing a
-// window helps, from other launch failures.
-fn launch_error(code: u64) -> &'static str {
-    if code == OUT_OF_MEMORY {
-        "Out of memory"
-    } else {
-        "Cannot start application"
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 struct Style {
     borderless: bool,
@@ -319,8 +309,8 @@ impl Window {
 struct SceneEntry {
     id: usize,
     bounds: Rect,
-    // The launcher, or a window whose displayed frame is fully
-    // opaque. Only these may occlude windows below them.
+    // A window whose displayed frame is fully opaque. Only
+    // these may occlude windows below them.
     opaque: bool,
 }
 
@@ -328,7 +318,6 @@ pub struct Manager {
     // Creator fd of the "desktop" channel clients send requests to.
     inbox: u64,
     windows: Vec<Window>,
-    launcher: Rect,
     order: Vec<usize>,
     // Scratch space for draw, kept across frames so recompositing
     // does not allocate. Launch reserves its slot fallibly along
@@ -343,10 +332,6 @@ pub struct Manager {
     // Client window currently receiving hover pointer events
     // (no buttons held), so leaving it can be reported once.
     hover: Option<usize>,
-    // Launcher button under the cursor, for its hover shade.
-    hover_launcher: Option<usize>,
-    armed: Option<usize>,
-    pressed: Option<usize>,
     // Titlebar button under the cursor, and the one armed by a
     // press (window ID, WND_BTN_* flag). The action fires on
     // release over the same button, like other buttons.
@@ -366,22 +351,18 @@ pub struct Manager {
     shift: bool,
     alt: bool,
     ctrl: bool,
-    error: Option<&'static str>,
 }
 impl Manager {
     pub fn new(s: &Screen) -> Self {
         Self {
             inbox: os::ipc_create(DESKTOP_CHANNEL).expect("desktop channel"),
             windows: Vec::new(),
-            launcher: Rect((s.w as i32 - 240) / 2, (s.h as i32 - 232) / 2, 240, 232),
-            order: alloc::vec![LAUNCHER],
-            scene: Vec::with_capacity(1),
-            focus: Some(LAUNCHER),
+            order: Vec::new(),
+            scene: Vec::new(),
+            focus: None,
             tasks: Tasks::new(s.w as i32, s.h as i32),
             next_id: 1,
             cascade: 0,
-            armed: None,
-            pressed: None,
             hover_btn: None,
             armed_btn: None,
             pressed_btn: None,
@@ -389,7 +370,6 @@ impl Manager {
             drag: None,
             capture: None,
             hover: None,
-            hover_launcher: None,
             buttons: 0,
             screen: (s.w as i32, s.h as i32),
             dirty: None,
@@ -397,7 +377,6 @@ impl Manager {
             shift: false,
             alt: false,
             ctrl: false,
-            error: None,
         }
     }
     // Window IDs count upward and windows are only appended and
@@ -412,14 +391,32 @@ impl Manager {
         Some(&mut self.windows[at])
     }
     fn bounds(&self, id: usize) -> Rect {
-        if id == LAUNCHER {
-            self.launcher
-        } else {
-            self.win(id).unwrap().bounds
-        }
+        self.win(id).unwrap().bounds
     }
     fn visible(&self, id: usize) -> bool {
-        id == LAUNCHER || self.win(id).is_some_and(|w| w.visible)
+        self.win(id).is_some_and(|w| w.visible)
+    }
+    fn launcher_id(&self) -> Option<usize> {
+        self.windows
+            .iter()
+            .find(|w| w.app == LAUNCHER_APP)
+            .map(|w| w.id)
+    }
+    // The taskbar Start button toggles the launcher process:
+    // open it when absent, close it when already open. A
+    // launcher already in its close grace period is left to
+    // finish closing.
+    fn toggle_launcher(&mut self) {
+        match self.launcher_id() {
+            Some(id) => {
+                if self.win(id).unwrap().closing_deadline.is_none() {
+                    self.request_close(id);
+                }
+            }
+            None => {
+                self.launch(LAUNCHER_APP);
+            }
+        }
     }
     fn invalidate(&mut self, r: Rect) {
         if !r.is_empty() {
@@ -427,7 +424,7 @@ impl Manager {
         }
     }
     fn invalidate_id(&mut self, id: usize) {
-        if id == LAUNCHER || self.win(id).is_some() {
+        if self.win(id).is_some() {
             let r = self.bounds(id);
             self.invalidate(r);
         }
@@ -460,8 +457,11 @@ impl Manager {
                 // A reply queued before close must not touch a new occupant's mapping.
                 continue;
             };
-            if self.win(i).unwrap().app == FILES && msg & 255 == LAUNCH_REQUEST {
-                // Files asks, the compositor launches. APP_LAUNCH
+            if matches!(self.win(i).unwrap().app, FILES | LAUNCHER_APP)
+                && msg & 255 == LAUNCH_REQUEST
+            {
+                // Files or the Launcher asks, the compositor
+                // launches. APP_LAUNCH
                 // stays desktop-only, and the app index is checked
                 // against the fixed catalog, so no arbitrary path
                 // can be executed. The result goes back to the
@@ -659,9 +659,6 @@ impl Manager {
         self.windows.iter().any(|w| !w.busy && w.len != 0)
     }
     fn label(&self, id: usize) -> Label<32> {
-        if id == LAUNCHER {
-            return Label::format(format_args!("KazuOS"));
-        }
         let w = self.win(id).unwrap();
         let duplicate = self
             .windows
@@ -677,11 +674,11 @@ impl Manager {
         }
     }
     fn launch(&mut self, app: usize) -> u64 {
-        if self.error.take().is_some() {
-            self.invalidate_id(LAUNCHER);
-        }
-        if app == TASKMGR
-            && let Some(id) = self.windows.iter().find(|w| w.app == TASKMGR).map(|w| w.id)
+        // Single-instance apps raise their existing window
+        // instead of opening a second one. The kernel mutex
+        // behind APP_LAUNCH is the backstop.
+        if matches!(app, TASKMGR | LAUNCHER_APP)
+            && let Some(id) = self.windows.iter().find(|w| w.app == app).map(|w| w.id)
         {
             self.raise(id);
             self.win_mut(id).unwrap().enqueue_paint();
@@ -712,16 +709,13 @@ impl Manager {
                 .is_err()
             || !self.tasks.reserve()
         {
-            self.error = Some("Out of memory");
-            self.invalidate_id(LAUNCHER);
-            self.raise(LAUNCHER);
             return OUT_OF_MEMORY;
         }
         let pid = call(APP_LAUNCH, id as u64, app as u64).0;
         if !(DESKTOP + 1..=u32::MAX as u64).contains(&pid) {
-            self.error = Some(launch_error(pid));
-            self.invalidate_id(LAUNCHER);
-            self.raise(LAUNCHER);
+            // The requesting window (Launcher or Files) shows
+            // the failure from LAUNCH_RESULT. A launch from a
+            // keyboard shortcut has nowhere to report it.
             return pid;
         }
         self.next_id += 1;
@@ -786,18 +780,12 @@ impl Manager {
         self.invalidate_taskbar();
     }
     fn hide(&mut self, i: usize, close: bool) {
-        if i == LAUNCHER {
-            return;
-        }
         self.invalidate_id(i);
         self.invalidate_taskbar();
         if let Some(w) = self.win_mut(i) {
             w.visible = false;
         }
         if close {
-            if self.error.take().is_some() {
-                self.invalidate_id(LAUNCHER);
-            }
             self.tasks.close(i);
             self.order.retain(|&id| id != i);
             let pos = self.windows.iter().position(|w| w.id == i).unwrap();
@@ -890,17 +878,11 @@ impl Manager {
             .rev()
             .copied()
             .find(|&i| self.visible(i) && self.bounds(i).contains(x, y))?;
-        if i == LAUNCHER {
-            return None;
-        }
         let win = self.win(i).unwrap();
         if win.style.borderless || !win.style.titlebar {
             return None;
         }
         shell::button_at(self.bounds(i), win.style.buttons, x, y).map(|b| (i, b))
-    }
-    fn launcher_hit(&self, x: i32, y: i32) -> Option<usize> {
-        (0..APPS.len()).find(|&i| shell::button(self.launcher, i).contains(x, y))
     }
     fn press(&mut self, s: &Screen) {
         let (x, y) = (s.x, s.y);
@@ -908,7 +890,8 @@ impl Manager {
             // A pager click changes the buttons without a focus change.
             self.invalidate_taskbar();
             match self.tasks.click(x, y) {
-                Some(i) if i != LAUNCHER && self.focus == Some(i) => self.hide(i, false),
+                Some(START) => self.toggle_launcher(),
+                Some(i) if self.focus == Some(i) => self.hide(i, false),
                 Some(i) => self.raise(i),
                 None => self.set_focus(None),
             }
@@ -926,22 +909,6 @@ impl Manager {
         };
         self.raise(i);
         let r = self.bounds(i);
-        if i == LAUNCHER {
-            if y < r.1 + TITLE {
-                self.drag = Some(Drag::Move(i, x - r.0, y - r.1))
-            } else if Rect(
-                r.0 + BORDER,
-                r.1 + TITLE,
-                r.2 - 2 * BORDER,
-                r.3 - TITLE - BORDER,
-            )
-            .contains(x, y)
-            {
-                self.capture = Some(i);
-                self.armed = self.launcher_hit(x, y);
-            }
-            return;
-        }
         let win = self.win(i).unwrap();
         let (style, client) = (win.style, win.client_rect(r));
         if style.titlebar
@@ -967,7 +934,7 @@ impl Manager {
     // A right press raises the window under the cursor and, inside
     // a client area, captures the pointer so the client sees the
     // press, the drag and the release. It never starts a move or
-    // resize drag and never clicks the launcher or taskbar.
+    // resize drag and never clicks the taskbar.
     fn right_press(&mut self, s: &Screen) {
         let (x, y) = (s.x, s.y);
         if y >= s.h as i32 - TASKBAR {
@@ -984,11 +951,9 @@ impl Manager {
             return;
         };
         self.raise(i);
-        if i != LAUNCHER {
-            let r = self.bounds(i);
-            if self.win(i).unwrap().client_rect(r).contains(x, y) {
-                self.capture = Some(i);
-            }
+        let r = self.bounds(i);
+        if self.win(i).unwrap().client_rect(r).contains(x, y) {
+            self.capture = Some(i);
         }
     }
     fn mouse(&mut self, s: &mut Screen, b: u8) -> bool {
@@ -1028,11 +993,7 @@ impl Manager {
                 match drag {
                     Drag::Move(i, ox, oy) => {
                         let old = self.bounds(i);
-                        let r = if i == LAUNCHER {
-                            &mut self.launcher
-                        } else {
-                            &mut self.win_mut(i).unwrap().bounds
-                        };
+                        let r = &mut self.win_mut(i).unwrap().bounds;
                         r.0 = (x - ox).clamp(64 - r.2, s.w as i32 - 64);
                         r.1 = (y - oy).clamp(0, s.h as i32 - TASKBAR - TITLE);
                         let new = self.bounds(i);
@@ -1073,10 +1034,8 @@ impl Manager {
                     None
                 };
                 let target = top.filter(|&i| {
-                    i != LAUNCHER
-                        && self
-                            .win(i)
-                            .is_some_and(|win| win.client_rect(self.bounds(i)).contains(x, y))
+                    self.win(i)
+                        .is_some_and(|win| win.client_rect(self.bounds(i)).contains(x, y))
                 });
                 if self.hover != target {
                     if let Some(old) = self.hover
@@ -1091,17 +1050,6 @@ impl Manager {
                     self.win_mut(i)
                         .unwrap()
                         .enqueue(pointer(x - client.0, y - client.1, 0));
-                }
-                // The launcher is drawn by the compositor itself,
-                // so its hover shade is tracked here instead.
-                let launcher_hover = if top == Some(LAUNCHER) {
-                    self.launcher_hit(x, y)
-                } else {
-                    None
-                };
-                if self.hover_launcher != launcher_hover {
-                    self.hover_launcher = launcher_hover;
-                    self.invalidate_id(LAUNCHER);
                 }
                 let btn_hover = self.titlebar_button(x, y);
                 if self.hover_btn != btn_hover {
@@ -1123,7 +1071,6 @@ impl Manager {
                         .iter()
                         .rev()
                         .find(|&&i| self.visible(i) && self.bounds(i).contains(x, y))
-                    && i != LAUNCHER
                 {
                     let win = self.win(i).unwrap();
                     let r = self.bounds(i);
@@ -1140,26 +1087,6 @@ impl Manager {
         };
         if b & (BUTTON_LEFT | BUTTON_RIGHT) == 0 {
             self.capture = None
-        }
-        if i == LAUNCHER {
-            let hit = self.launcher_hit(x, y);
-            if down {
-                let changed = self.pressed != hit;
-                self.pressed = hit;
-                if changed {
-                    self.invalidate_id(LAUNCHER);
-                }
-                return initial || changed;
-            }
-            if self.pressed.take().is_some() {
-                self.invalidate_id(LAUNCHER);
-            }
-            if let Some(id) = self.armed.take()
-                && Some(id) == hit
-            {
-                self.launch(id);
-            }
-            return true;
         }
         let r = self.bounds(i);
         let client = self.win(i).unwrap().client_rect(r);
@@ -1265,7 +1192,8 @@ impl Manager {
                 return true;
             }
             0x15b if down => {
-                self.raise(LAUNCHER);
+                // Left Windows key opens or raises the launcher.
+                self.launch(LAUNCHER_APP);
                 return true;
             }
             62 if down && self.alt => {
@@ -1275,9 +1203,7 @@ impl Manager {
                 return true;
             }
             _ => {
-                if let Some(i) = self.focus
-                    && i != LAUNCHER
-                {
+                if let Some(i) = self.focus {
                     let event = key(code, down, self.shift);
                     if let Some(w) = self.win_mut(i) {
                         w.enqueue(event)
@@ -1321,22 +1247,14 @@ impl Manager {
         }
         self.scene.clear();
         for &i in &self.order {
-            let entry = if i == LAUNCHER {
-                SceneEntry {
-                    id: i,
-                    bounds: self.launcher,
-                    opaque: true,
-                }
-            } else {
-                let Some(w) = self.win(i) else { continue };
-                if !w.visible {
-                    continue;
-                }
-                SceneEntry {
-                    id: i,
-                    bounds: w.bounds,
-                    opaque: w.fully_opaque(),
-                }
+            let Some(w) = self.win(i) else { continue };
+            if !w.visible {
+                continue;
+            }
+            let entry = SceneEntry {
+                id: i,
+                bounds: w.bounds,
+                opaque: w.fully_opaque(),
             };
             if entry.bounds.intersects(region) {
                 self.scene.push(entry);
@@ -1358,44 +1276,25 @@ impl Manager {
             if covered {
                 continue;
             }
-            if i == LAUNCHER {
+            let w = self.win(i).unwrap();
+            if !w.style.borderless {
                 shell::frame(
                     &mut c,
                     r,
-                    i,
                     self.focus == Some(i),
-                    self.label(i).text(),
-                    true,
-                    0,
-                    None,
-                    None,
-                    false,
+                    Self::window_label(w, counts[w.app] > 1).text(),
+                    w.style.titlebar,
+                    w.style.buttons,
+                    self.hover_btn.filter(|&(id, _)| id == i).map(|(_, b)| b),
+                    self.pressed_btn.filter(|&(id, _)| id == i).map(|(_, b)| b),
+                    w.closing_deadline.is_some(),
                 );
-                shell::launcher(&mut c, r, self.pressed, self.hover_launcher);
-                if let Some(error) = self.error {
-                    c.text(r.0 + 15, r.1 + r.3 - 26, 0xa02020, error)
-                }
-            } else {
-                let w = self.win(i).unwrap();
-                if !w.style.borderless {
-                    shell::frame(
-                        &mut c,
-                        r,
-                        i,
-                        self.focus == Some(i),
-                        Self::window_label(w, counts[w.app] > 1).text(),
-                        w.style.titlebar,
-                        w.style.buttons,
-                        self.hover_btn.filter(|&(id, _)| id == i).map(|(_, b)| b),
-                        self.pressed_btn.filter(|&(id, _)| id == i).map(|(_, b)| b),
-                        w.closing_deadline.is_some(),
-                    );
-                }
-                w.draw(&mut c, r)
             }
+            w.draw(&mut c, r)
         }
         if taskbar {
-            self.tasks.draw(&mut c, self.focus, |i| self.label(i));
+            self.tasks
+                .draw(&mut c, self.focus, self.launcher_id(), |i| self.label(i));
             s.mark_taskbar_fresh();
         }
     }

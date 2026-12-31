@@ -9,11 +9,12 @@ use kazuos_abi::{
     AGAIN, APP_LAUNCH, APP_TERMINATE, APPS, DESKTOP, DESKTOP_IMAGE, INVALID, NO_PROCESS,
     OUT_OF_MEMORY, SIZES, SURFACE_MAX_H, SURFACE_MAX_W, SURFACE_RESIZE, surface_pages,
 };
-use kazuos_abi::{ALREADY_RUNNING, TASKMGR};
+use kazuos_abi::{ALREADY_RUNNING, LAUNCHER_APP, TASKMGR};
 
 // Exactly one desktop thread can submit a request. The boot task owns
 // Frames and all process handles. Never pass pointers through the mailbox.
 static TASK_MANAGER: Mutex<()> = Mutex::new(());
+static LAUNCHER: Mutex<()> = Mutex::new(());
 static READY: Semaphore = Semaphore::new(0);
 static REPLY: Semaphore = Semaphore::new(0);
 static REQUEST: Cell<Option<(u64, u64, u64)>> = Cell::new(None);
@@ -99,13 +100,21 @@ impl Session<'_> {
         if app >= APPS.len() {
             return Ok(INVALID);
         }
-        let singleton = if app == TASKMGR {
-            let Some(guard) = TASK_MANAGER.try_lock() else {
-                return Ok(ALREADY_RUNNING);
-            };
-            Some(guard)
-        } else {
-            None
+        // Task Manager and the Launcher are single-instance:
+        // selecting either again raises the existing window.
+        let singleton = match app {
+            TASKMGR => Some(&TASK_MANAGER),
+            LAUNCHER_APP => Some(&LAUNCHER),
+            _ => None,
+        };
+        let singleton = match singleton {
+            Some(mutex) => {
+                let Some(guard) = mutex.try_lock() else {
+                    return Ok(ALREADY_RUNNING);
+                };
+                Some(guard)
+            }
+            None => None,
         };
         if self.children.iter().any(|c| c.id == id) {
             return Err("window ID busy");
