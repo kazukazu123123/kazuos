@@ -188,3 +188,25 @@ pub const GLYPH_H: i32 = 14;
 pub fn width(s: &str) -> i32 {
     s.len() as i32 * ADVANCE
 }
+// Split `s` for drawing inside `max_width` pixels. When the
+// text fits, the whole string comes back with `false`. When it
+// overflows, a trimmed prefix comes back with `true`, meaning
+// the caller appends "..." so the cut is visible instead of
+// the text running into whatever sits next to it. A width too
+// narrow for the full ellipsis yields as many dots as fit.
+pub fn ellipsize(s: &str, max_width: i32) -> (&str, bool) {
+    if width(s) <= max_width {
+        return (s, false);
+    }
+    let dots = width("...");
+    if max_width < dots {
+        let n = (max_width / ADVANCE).clamp(0, 3) as usize;
+        return (&"..."[..n], false);
+    }
+    let keep = ((max_width - dots) / ADVANCE) as usize;
+    let mut end = keep.min(s.len());
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    (s[..end].trim_end(), true)
+}

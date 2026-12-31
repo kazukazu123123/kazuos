@@ -1,4 +1,4 @@
-use super::{ADVANCE, GLYPH_H, Rect, font::FONT_7X14};
+use super::{ADVANCE, GLYPH_H, Rect, ellipsize, font::FONT_7X14, width};
 pub struct Canvas<'a> {
     pub px: &'a mut [u32],
     pub w: i32,
@@ -114,6 +114,15 @@ impl<'a> Canvas<'a> {
             x += ADVANCE;
         }
     }
+    // Like `text`, but text wider than `max_width` is cut with
+    // a trailing "..." instead of overflowing its slot.
+    pub fn text_ellipsized(&mut self, x: i32, y: i32, c: u32, s: &str, max_width: i32) {
+        let (head, dots) = ellipsize(s, max_width);
+        self.text(x, y, c, head);
+        if dots {
+            self.text(x + width(head), y, c, "...");
+        }
+    }
     pub fn framed(&mut self, Rect(x, y, w, h): Rect, border: u32, face: u32) {
         self.rect(Rect(x, y, w, h), border);
         self.rect(Rect(x + 1, y + 1, w - 2, h - 2), face);
@@ -169,5 +178,40 @@ mod tests {
             Rect(0, 0, 4, 4).intersect(Rect(2, 3, 4, 4)),
             Rect(2, 3, 2, 1)
         );
+    }
+    #[test]
+    fn ellipsize_cuts_overflow_with_dots() {
+        // Fits, including exactly, stays whole.
+        assert_eq!(ellipsize("Notes", 5 * ADVANCE), ("Notes", false));
+        assert_eq!(ellipsize("Notes", 100), ("Notes", false));
+        // Overflow keeps what fits beside the ellipsis and
+        // trims the space before it.
+        assert_eq!(
+            ellipsize("Kernel Log Viewer", 15 * ADVANCE),
+            ("Kernel Log V", true)
+        );
+        assert_eq!(
+            ellipsize("Kernel Log Viewer", 14 * ADVANCE),
+            ("Kernel Log", true)
+        );
+        // Too narrow for the full ellipsis: as many dots as
+        // fit, down to nothing.
+        assert_eq!(ellipsize("Notes", 2 * ADVANCE), ("..", false));
+        assert_eq!(ellipsize("Notes", ADVANCE - 1), ("", false));
+        assert_eq!(ellipsize("Notes", 0), ("", false));
+        assert_eq!(ellipsize("Notes", -8), ("", false));
+        // Drawing stays inside the slot and the dots land in
+        // the last three character cells.
+        let mut pixels = [0; 200 * 14];
+        Canvas::new(&mut pixels, 200, 14).text_ellipsized(
+            0,
+            0,
+            1,
+            "Kernel Log Viewer",
+            15 * ADVANCE,
+        );
+        let lit = |x: usize| pixels.iter().skip(x).step_by(200).any(|&p| p != 0);
+        assert!((12 * ADVANCE as usize..15 * ADVANCE as usize).any(lit));
+        assert!(!(15 * ADVANCE as usize..200).any(lit));
     }
 }

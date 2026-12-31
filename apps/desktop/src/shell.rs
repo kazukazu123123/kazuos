@@ -89,11 +89,21 @@ pub fn frame(
         0x4a5566
     };
     c.rect(Rect(x, y, w, TITLE), bar);
-    c.text(
+    // The title stops before the first enabled button (or the
+    // right edge when there are none) and ellipsizes instead
+    // of running underneath the buttons on narrow windows.
+    let buttons_left = [WND_BTN_MIN, WND_BTN_MAX, WND_BTN_CLOSE]
+        .into_iter()
+        .filter_map(|which| button_rect(r, buttons, which))
+        .map(|b| b.0)
+        .min();
+    let title_right = buttons_left.map_or(x + w - BORDER, |left| left - 4);
+    c.text_ellipsized(
         x + BORDER + 4,
         y + (TITLE - GLYPH_H) / 2,
         if active && !closing { WHITE } else { 0xced6e0 },
         title,
+        title_right - (x + BORDER + 4),
     );
     for which in [WND_BTN_MIN, WND_BTN_MAX, WND_BTN_CLOSE] {
         let Some(b) = button_rect(r, buttons, which) else {
@@ -351,11 +361,14 @@ impl Tasks {
             } else {
                 c.glass(r, 0, 0x384456, 70);
             }
-            c.text(
+            // Long titles ellipsize inside the slot instead of
+            // spilling over the neighbouring buttons.
+            c.text_ellipsized(
                 r.0 + 6,
                 r.1 + (r.3 - GLYPH_H) / 2,
                 if active { WHITE } else { 0xc6d0dc },
                 title(id).text(),
+                r.2 - 12,
             );
         }
         if self.len() > self.per_page {
