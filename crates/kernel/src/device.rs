@@ -83,18 +83,49 @@ pub fn register(name: &[u8], pid: u64, image: u64) -> Result<Arc<Device>, u64> {
     if !KDM_DRIVER_IMAGES.contains(&(image as usize)) {
         return Err(DENIED);
     }
+    // A trailing '#' asks for auto-numbering: the kernel
+    // appends the lowest free decimal number to the prefix, so
+    // registering "rtc#" twice publishes rtc0 and rtc1. The
+    // prefix itself must be a valid name, and '#' anywhere else
+    // fails the character set.
+    let (name, numbered) = match name.strip_suffix(b"#") {
+        Some(prefix) => (prefix, true),
+        None => (name, false),
+    };
     if !valid_name(name) {
         return Err(INVALID);
     }
     // valid_name admits ASCII only, so this cannot fail.
-    let name = String::from(core::str::from_utf8(name).unwrap());
-    if reserved(&name) {
+    let prefix = String::from(core::str::from_utf8(name).unwrap());
+    if !numbered && reserved(&prefix) {
         return Err(DENIED);
     }
     REGISTRY.with(|registry| {
-        if registry.contains_key(&name) {
-            return Err(ALREADY_EXISTS);
-        }
+        let name = if numbered {
+            // Lowest free number, so a number freed by
+            // unregistering is reused before higher ones. The
+            // assigned name must still fit the name limit.
+            let mut found = None;
+            for number in 0..=9999u32 {
+                let candidate = alloc::format!("{prefix}{number}");
+                if candidate.len() > KDM_DEVICE_NAME_MAX {
+                    break;
+                }
+                if reserved(&candidate) {
+                    return Err(DENIED);
+                }
+                if !registry.contains_key(&candidate) {
+                    found = Some(candidate);
+                    break;
+                }
+            }
+            found.ok_or(ALREADY_EXISTS)?
+        } else {
+            if registry.contains_key(&prefix) {
+                return Err(ALREADY_EXISTS);
+            }
+            prefix
+        };
         let device = Arc::new(Device {
             name: name.clone(),
             owner: pid,
@@ -123,6 +154,12 @@ pub fn names() -> Vec<String> {
 impl Device {
     pub fn owner(&self) -> u64 {
         self.owner
+    }
+    // The assigned node name, relative to /dev. For an
+    // auto-numbered registration this carries the number the
+    // kernel picked.
+    pub fn name(&self) -> &str {
+        &self.name
     }
     // A fresh per-open handle, so the driver can keep state per
     // opener and tell opens apart in requests.

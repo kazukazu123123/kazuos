@@ -231,7 +231,7 @@ impl Files {
                 Some(Kind::Ipc { .. }) => (0, FILE_KIND_IPC, 0),
                 None => (BAD_FD, 0, 0),
             },
-            KDM_REGISTER_DEVICE => self.register_device(a, b, pid, image),
+            KDM_REGISTER_DEVICE => self.register_device(a, b, c, pid, image),
             KDM_DEVICE_REQUEST => self.device_request(a, b, c, pid),
             // The caller PID rides back in RDX so dispatch can wake
             // it after releasing the scheduler lock.
@@ -380,16 +380,45 @@ impl Files {
             Err(error) => (error, Vec::new(), 0),
         }
     }
-    fn register_device(&mut self, ptr: u64, len: u64, pid: u64, image: u64) -> (u64, u64, u64) {
+    // RDX may point at a KDM_DEVICE_NAME_MAX byte buffer that
+    // receives the assigned name, which is how an auto-numbered
+    // registration ("rtc#") learns it became rtc0. The assigned
+    // name length returns in RDX. A zero RDX skips the copy.
+    fn register_device(
+        &mut self,
+        ptr: u64,
+        len: u64,
+        out: u64,
+        pid: u64,
+        image: u64,
+    ) -> (u64, u64, u64) {
         let mut raw = [0; KDM_DEVICE_NAME_MAX];
         let Some(name) = user::copy_bytes(ptr, len, &mut raw) else {
             return (INVALID, 0, 0);
         };
+        // Permission first, so a non-driver gets DENIED whatever
+        // RDX happens to hold. Then validate the out buffer
+        // before registering, so a bad pointer cannot leave a
+        // node behind.
+        if !KDM_DRIVER_IMAGES.contains(&(image as usize)) {
+            return (DENIED, 0, 0);
+        }
+        if out != 0 && !user::writable(out, KDM_DEVICE_NAME_MAX as u64) {
+            return (INVALID, 0, 0);
+        }
         if self.0.iter().all(Option::is_some) {
             return (TOO_MANY_FILES, 0, 0);
         }
         match device::register(name, pid, image) {
-            Ok(device) => self.alloc(Kind::Registration { device }),
+            Ok(device) => {
+                let assigned = device.name().len() as u64;
+                if out != 0 && !user::write_bytes(out, device.name().as_bytes()) {
+                    device.unregister();
+                    return (INVALID, 0, 0);
+                }
+                let (fd, _, _) = self.alloc(Kind::Registration { device });
+                (fd, assigned, 0)
+            }
             Err(error) => (error, 0, 0),
         }
     }

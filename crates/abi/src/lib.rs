@@ -170,12 +170,20 @@ pub const KDM_IRQ: u64 = 1;
 pub const KDM_MMIO: u64 = 2;
 // Device registration: a driver publishes a node under /dev and
 // the kernel forwards file operations on it to the driver.
-// KDM_REGISTER_DEVICE takes RDI=name start, RSI=length. The name
-// is relative to /dev, 1 to 48 bytes of [a-z0-9_-] components
-// separated by single slashes (audio/card0d1p is the shape a
-// future audio node takes); the built-in input, null and zero
-// names are reserved. It returns a registration fd in the shared
-// descriptor table; closing it, or the driver exiting, removes
+// KDM_REGISTER_DEVICE takes RDI=name start, RSI=length, and
+// RDX=an optional KDM_DEVICE_NAME_MAX byte out buffer (0 to
+// skip). The name is relative to /dev, 1 to 48 bytes of
+// [a-z0-9_-] components separated by single slashes
+// (audio/card0d1p is the shape a future audio node takes); the
+// built-in input, null and zero names are reserved, and a taken
+// exact name returns ALREADY_EXISTS. A name ending in '#', as in
+// rtc#, asks for auto-numbering instead: the kernel appends the
+// lowest free decimal number to the prefix (rtc0, rtc1, ...,
+// reusing numbers freed by unregistering), so same-kind devices
+// never collide. The assigned name is copied to the out buffer
+// and its length returns in RDX. It returns a registration fd
+// in the shared descriptor table; closing it, or the driver
+// exiting, removes
 // the node and completes pending requests with NOT_FOUND. The
 // node appears in DIR_READ listings of /dev (and of any implied
 // parent directory) and FILE_INFO reports it as a device.

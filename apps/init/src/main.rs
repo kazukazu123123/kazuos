@@ -8,7 +8,7 @@ use kazuos_runtime::{
     call, call3, dir_read, exit, file_close, file_info, file_ioctl, file_open, file_read,
     file_write, ipc_close, ipc_create, ipc_open, ipc_receive, ipc_send, kdm_claim,
     kdm_device_reply, kdm_device_request, kdm_port_read, kdm_port_write, kdm_register_device,
-    kdm_release,
+    kdm_register_device_auto, kdm_release,
 };
 
 static PRIVATE: AtomicU64 = AtomicU64::new(0);
@@ -174,6 +174,26 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
         assert_eq!(file_close(reg), Ok(()));
         assert_eq!(file_open("/dev/audio/selftest"), Err(NOT_FOUND));
         assert_eq!(file_open("/dev/audio"), Err(NOT_FOUND));
+        // Auto-numbering: a trailing '#' takes the lowest free
+        // number, exact names still collide, and a freed number
+        // is reused. The catalog /dev/rtc does not block rtc0.
+        assert_eq!(kdm_register_device_auto("rt#c"), Err(INVALID));
+        assert_eq!(kdm_register_device_auto("#"), Err(INVALID));
+        assert_eq!(kdm_register_device_auto("input/mouse#"), Err(DENIED));
+        let (reg0, name0) = kdm_register_device_auto("rtc#").unwrap();
+        assert_eq!(name0, "rtc0");
+        let (reg1, name1) = kdm_register_device_auto("rtc#").unwrap();
+        assert_eq!(name1, "rtc1");
+        assert_eq!(kdm_register_device("rtc0"), Err(ALREADY_EXISTS));
+        let fd = file_open("/dev/rtc0").unwrap();
+        assert_eq!(file_close(fd), Ok(()));
+        assert_eq!(file_close(reg0), Ok(()));
+        let (reg2, name2) = kdm_register_device_auto("rtc#").unwrap();
+        assert_eq!(name2, "rtc0");
+        assert_eq!(file_close(reg1), Ok(()));
+        assert_eq!(file_close(reg2), Ok(()));
+        assert_eq!(file_open("/dev/rtc0"), Err(NOT_FOUND));
+        assert_eq!(file_open("/dev/rtc1"), Err(NOT_FOUND));
     }
     assert_eq!(file_open("/nope"), Err(NOT_FOUND));
     assert_eq!(file_open("/../etc"), Err(INVALID));

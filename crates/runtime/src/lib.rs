@@ -143,10 +143,40 @@ pub fn kdm_irq_wait(irq: u64, timeout_ns: u64) -> Result<(), u64> {
 // fd serves requests; closing it unregisters the node. Driver
 // images only, else DENIED.
 pub fn kdm_register_device(name: &str) -> Result<u64, u64> {
-    match call(KDM_REGISTER_DEVICE, name.as_ptr() as u64, name.len() as u64).0 {
+    match call3(
+        KDM_REGISTER_DEVICE,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        0,
+    )
+    .0
+    {
         fd if fd < 3 + MAX_FDS as u64 => Ok(fd),
         error => Err(error),
     }
+}
+// Register with auto-numbering: the name ends in '#', as in
+// "rtc#", and the kernel appends the lowest free number. The
+// assigned name (rtc0, rtc1, ...) comes back with the fd, so
+// the driver knows which node it published.
+pub fn kdm_register_device_auto(name: &str) -> Result<(u64, alloc::string::String), u64> {
+    let mut buf = [0u8; KDM_DEVICE_NAME_MAX];
+    let (fd, len, _) = call3(
+        KDM_REGISTER_DEVICE,
+        name.as_ptr() as u64,
+        name.len() as u64,
+        buf.as_mut_ptr() as u64,
+    );
+    if fd >= 3 + MAX_FDS as u64 {
+        return Err(fd);
+    }
+    let len = (len as usize).min(buf.len());
+    // The kernel only assigns names from the valid character
+    // set, so this cannot fail in practice.
+    let assigned = core::str::from_utf8(&buf[..len])
+        .map_err(|_| INVALID)?
+        .into();
+    Ok((fd, assigned))
 }
 // One forwarded file operation for a driver to serve. data is
 // the write payload, or the ioctl argument as a little-endian
