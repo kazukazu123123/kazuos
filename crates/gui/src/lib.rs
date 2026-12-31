@@ -96,12 +96,13 @@ pub const WHITE: u32 = 0xffffff;
 pub const INK: u32 = 0;
 pub const PANEL: u32 = 0xe8e8e8;
 pub const ACCENT: u32 = 0x2860c0;
-pub const TITLES: [&str; 6] = [
+pub const TITLES: [&str; 7] = [
     "Notes",
     "Calculator",
     "Paint",
     "Task Manager",
     "Files",
+    "Kernel Log Viewer",
     "Launcher",
 ];
 

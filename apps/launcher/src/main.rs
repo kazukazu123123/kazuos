@@ -109,18 +109,18 @@ impl Launcher {
         for (i, label) in TITLES[..LAUNCHER_APP].iter().enumerate() {
             let b = button(c, i);
             let pressed = self.held_left && self.armed == Some(i) && self.hover == Some(i);
+            // The keyboard selection tints the button face so
+            // Enter has a visible target, without painting a
+            // halo behind the button.
             let face = if pressed {
                 0x909090
             } else if self.hover == Some(i) {
                 0xe2e2e2
+            } else if i == self.selected {
+                0xb9cde6
             } else {
                 0xc8c8c8
             };
-            // The keyboard selection keeps an accent outline so
-            // Enter has a visible target.
-            if i == self.selected {
-                c.rect(Rect(b.0 - 2, b.1 - 2, b.2 + 4, b.3 + 4), ACCENT);
-            }
             c.framed(b, INK, face);
             let shift = i32::from(pressed);
             c.text(b.0 + 8 + shift, b.1 + 5 + shift, INK, label);

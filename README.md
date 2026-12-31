@@ -34,11 +34,13 @@ Task Manager updates PID, memory (KiB), CPU %, CPU ticks, and name every 0.5 sec
 
 Files is a read-only file manager over the initramfs at the root, with `/dev` as a virtual tree. Open it from the launcher. A single click selects an entry and shows its kind and size, with a short text preview when the file looks like text. Double click or Enter opens it: a directory is entered and a catalog `.kxe` binary in `/bin` is launched through the desktop. Right click opens a context menu with Open or Launch, Info, Refresh, and Back. Arrow keys move the selection.
 
+Kernel Log Viewer tails `/dev/klog`, the kernel log ring buffer, refreshing every 0.5 seconds. It follows new lines by default; scroll with the arrow keys, Page Up/Down, Home/End, or the scrollbar, and toggle following with the Follow button or F. Clear empties the view only. App log output goes to the serial console and never appears here.
+
 Device files live under `/dev` in the same namespace: `/dev/input/mouse` and `keyboard` for the compositor, and the writable `/dev/null` and `/dev/zero`. Regular files are read-only; FILE_WRITE and FILE_IOCTL act on device fds. Ring 3 driver modules (KDM) claim ports, IRQs, and MMIO ranges from the kernel exclusively and register device nodes under /dev; file operations on a node forward to the driver as queued requests. Only a process loaded as a driver from a .kdm file through KDM_LOAD may claim or register (KDM_UNLOAD stops it and unregisters its nodes); APP_LAUNCH cannot start a driver. The RTC driver (`/drv/rtc.kdm`) publishes /dev/rtc (read an HH:MM:SS line, or ioctl for seconds and date), and PS/2 stays in the kernel.
 
-Each of `apps/{init,desktop,notes,calculator,paint,taskmgr,files,launcher}` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
+Each of `apps/{init,desktop,notes,calculator,paint,taskmgr,files,klogviewer,launcher}` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
 
-Notes, Calculator, Paint, and Files can each be opened multiple times, with no fixed limit on the total number of windows. When the same app is open more than once, `#PID` is appended to its title and taskbar entry. Click the taskbar to return to an existing window. Task Manager and the Launcher are each limited to a single instance.
+Notes, Calculator, Paint, Files, and Kernel Log Viewer can each be opened multiple times, with no fixed limit on the total number of windows. When the same app is open more than once, `#PID` is appended to its title and taskbar entry. Click the taskbar to return to an existing window. Task Manager and the Launcher are each limited to a single instance.
 
 ```sh
 cargo os-test

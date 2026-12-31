@@ -193,7 +193,7 @@ impl Manager {
         self.start();
         let launcher_id = self.id_of(LAUNCHER_APP);
         assert_eq!(self.focus, Some(launcher_id));
-        self.check_label(launcher_id, 24, 17, "Notes", INK, 0xc8c8c8);
+        self.check_label(launcher_id, 24, 17, "Notes", INK, 0xb9cde6);
         // Start is a plain button outside the window list: the
         // focused launcher does not light it, pressing it only
         // arms it, and releasing off it cancels the toggle.
@@ -509,6 +509,29 @@ impl Manager {
             assert!(center > 0x202020 && center < 0xdfdfdf);
             win.blur = false;
             win.enqueue_paint();
+            // The frame paints only its border strips and the
+            // titlebar, never the client area: a transparent
+            // surface pixel shows what is below the window, not
+            // a frame background color.
+            {
+                let mut pixels = alloc::vec![0x0011_2233; 64 * 64];
+                let mut canvas = Canvas::new(&mut pixels, 64, 64);
+                shell::frame(
+                    &mut canvas,
+                    Rect(0, 0, 64, 64),
+                    true,
+                    "T",
+                    true,
+                    WND_BTN_ALL,
+                    None,
+                    None,
+                    false,
+                    false,
+                );
+                assert_eq!(pixels[40 * 64 + 32], 0x0011_2233);
+                assert_ne!(pixels[40 * 64 + 1], 0x0011_2233);
+                assert_ne!(pixels[62 * 64 + 32], 0x0011_2233);
+            }
             // Window styles: borderless has no insets, edge hit testing
             // picks resize cursors, and resizing changes the client
             // size with a plain min/max clamp.
@@ -746,6 +769,17 @@ impl Manager {
         self.start();
         self.check_label(files_id, 12, 64, "bin/", 0xe6ebf0, 0x161c26);
         self.hide(files_id, true);
+        // Kernel Log Viewer opens from the launcher and shows
+        // the follow toggle over the tailed /dev/klog text.
+        self.raise(self.launcher_id().unwrap());
+        self.start();
+        let klog_button = self.launcher_button(KLOGVIEWER);
+        self.click(s, klog_button.0 + 6, klog_button.1 + 6);
+        self.start();
+        let klog_id = self.id_of(KLOGVIEWER);
+        assert_eq!(self.focus, Some(klog_id));
+        self.check_label(klog_id, 16, 13, "Follow: On", 0xebf0f5, 0x2d3746);
+        self.hide(klog_id, true);
         // Force close: a closing window whose grace deadline
         // passes is terminated and reclaimed even though the
         // window stayed visible for the whole period. Expiring

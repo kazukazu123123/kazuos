@@ -110,6 +110,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "klogviewer"
+version = "0.1.0"
+dependencies = [
+ "kazuos_abi",
+ "kazuos_gui",
+ "kazuos_runtime",
+]
+
+[[package]]
 name = "launcher"
 version = "0.1.0"
 dependencies = [

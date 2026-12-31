@@ -667,13 +667,15 @@ impl Manager {
         for id in gone {
             self.hide(id, true);
         }
-        if let Some(w) = self
+        for w in self
             .windows
             .iter_mut()
-            .find(|w| w.app == TASKMGR && w.visible)
+            .filter(|w| matches!(w.app, TASKMGR | KLOGVIEWER) && w.visible)
         {
-            // The only flagged timer PAINT. Launch, close, raise and
+            // The only flagged timer PAINTs. Launch, close, raise and
             // resize send plain PAINTs, which redraw existing data.
+            // Task Manager refreshes its data and the Kernel Log
+            // Viewer tails /dev/klog on this tick.
             w.enqueue_timer_paint()
         }
         changed

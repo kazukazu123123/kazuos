@@ -61,11 +61,20 @@ pub fn frame(
     closing: bool,
     maximized: bool,
 ) {
-    let Rect(x, y, w, _) = r;
+    let Rect(x, y, w, h) = r;
     // A maximized window is frameless: no border around the
-    // client area, only the titlebar strip at the top.
+    // client area, only the titlebar strip at the top. The
+    // border is only the edge strips; the client area is never
+    // filled here, so transparent surface pixels composite over
+    // whatever is below the window instead of a frame color.
     if !maximized {
-        c.rect(r, if active { 0x3a6ab8 } else { 0x444e5e });
+        let border = if active { 0x3a6ab8 } else { 0x444e5e };
+        c.rect(Rect(x, y, BORDER, h), border);
+        c.rect(Rect(x + w - BORDER, y, BORDER, h), border);
+        c.rect(Rect(x, y + h - BORDER, w, BORDER), border);
+        if !titlebar {
+            c.rect(Rect(x, y, w, BORDER), border);
+        }
     }
     if !titlebar {
         return;
