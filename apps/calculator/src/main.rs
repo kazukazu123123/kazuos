@@ -18,7 +18,8 @@ struct Calc {
     op: u8,
     fresh: bool,
     error: bool,
-    pressed: Option<usize>,
+    armed: Option<usize>,
+    at: (i32, i32),
     held: bool,
 }
 fn button(i: usize) -> Rect {
@@ -75,15 +76,16 @@ impl Calc {
         match event & 255 {
             POINTER => {
                 let (x, y, b) = coords(event);
+                self.at = (x, y);
                 if !self.held && b & 1 != 0 {
-                    self.pressed = (0..20).find(|&i| button(i).contains(x, y));
-                    if let Some(i) = self.pressed {
+                    self.armed = (0..20).find(|&i| button(i).contains(x, y));
+                    if let Some(i) = self.armed {
                         self.apply(BUTTONS[i])
                     }
                 }
                 self.held = b & 1 != 0;
                 if !self.held {
-                    self.pressed = None
+                    self.armed = None
                 }
             }
             KEY if event & (1 << 24) != 0 => {
@@ -121,7 +123,7 @@ impl Calc {
             c.button(
                 r,
                 core::str::from_utf8(&[*ch]).unwrap(),
-                self.pressed == Some(i),
+                self.armed == Some(i) && button(i).contains(self.at.0, self.at.1),
             );
         }
     }

@@ -124,6 +124,23 @@ impl Manager {
             INK,
             WHITE,
         );
+        // A captured drag outside the client area reports true
+        // outside coordinates, not clamped edge coordinates, so
+        // buttons un-press and an outside release does not fire.
+        let client = self.win(calc_id).unwrap().client_rect(self.bounds(calc_id));
+        self.move_to(s, client.0 + 20, client.1 + 16, 1);
+        self.move_to(s, s.w as i32 - 1, s.h as i32 - 1, 1);
+        let win = self.win(calc_id).unwrap();
+        let last = win.queue[(win.head + win.len - 1) % QUEUE];
+        let (px, py, pb) = coords(last);
+        assert!(px >= win.size.0 && py >= win.size.1 && pb & 1 != 0);
+        self.move_to(s, s.w as i32 - 1, s.h as i32 - 1, 0);
+        assert_eq!(self.capture, None);
+        let win = self.win(calc_id).unwrap();
+        let last = win.queue[(win.head + win.len - 1) % QUEUE];
+        let (px, py, pb) = coords(last);
+        assert!(px >= win.size.0 && py >= win.size.1 && pb & 1 == 0);
+
         // Stable taskbar order: launcher, Notes, then Calculator. Buttons
         // are 136 px apart starting at x=6, so centers sit at 73/209/345
         // for the first three entries; the exact window IDs do not matter.

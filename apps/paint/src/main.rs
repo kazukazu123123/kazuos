@@ -38,7 +38,7 @@ impl Paint {
                 }
             }
             self.held = down;
-            if !down || !self.drawing || y < 38 {
+            if !down || !self.drawing || y < 38 || x < 0 || x >= c.w || y >= c.h {
                 self.previous = None;
             } else {
                 let p = (x - 2, y - 2);

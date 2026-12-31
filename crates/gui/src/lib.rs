@@ -79,13 +79,21 @@ pub const PANEL: u32 = 0xe8e8e8;
 pub const ACCENT: u32 = 0x2860c0;
 pub const TITLES: [&str; 4] = ["Notes", "Calculator", "Paint", "Task Manager"];
 
+// Pointer coordinates are client-relative and signed: while a
+// press is captured by a window, dragging outside it reports
+// positions beyond the client rectangle instead of clamping to
+// its edge, so buttons un-press and a release outside does not
+// fire. Windows without the capture get no pointer events.
 pub fn pointer(x: i32, y: i32, b: u8) -> u64 {
-    POINTER | ((x as u16 as u64) << 8) | ((y as u16 as u64) << 24) | ((b as u64) << 40)
+    POINTER
+        | ((x as i16 as u16 as u64) << 8)
+        | ((y as i16 as u16 as u64) << 24)
+        | ((b as u64) << 40)
 }
 pub fn coords(v: u64) -> (i32, i32, u8) {
     (
-        (v >> 8) as u16 as i32,
-        (v >> 24) as u16 as i32,
+        (v >> 8) as u16 as i16 as i32,
+        (v >> 24) as u16 as i16 as i32,
         (v >> 40) as u8,
     )
 }

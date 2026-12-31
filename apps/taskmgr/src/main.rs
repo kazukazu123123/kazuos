@@ -63,6 +63,7 @@ struct Manager {
     // apps are open, so it scrolls instead of drawing past the footer.
     scroll: usize,
     dragging: bool,
+    held: bool,
     end_enabled: bool,
     // Previous tick sample keyed by PID and image, with its monotonic
     // timestamp. The list refreshes only on the flagged 500 ms timer
@@ -214,12 +215,17 @@ impl Manager {
     fn frame(&mut self, event: u64, c: &mut Canvas) {
         if event & 255 == POINTER {
             let (x, y, b) = coords(event);
-            if b & 1 != 0 && TAB_PROCESSES.contains(x, y) {
-                self.tab = Tab::Processes;
+            // Tabs switch on the initial press only, not when a
+            // drag that started elsewhere crosses over them.
+            if b & 1 != 0 && !self.held {
+                if TAB_PROCESSES.contains(x, y) {
+                    self.tab = Tab::Processes;
+                }
+                if TAB_PERFORMANCE.contains(x, y) {
+                    self.tab = Tab::Performance;
+                }
             }
-            if b & 1 != 0 && TAB_PERFORMANCE.contains(x, y) {
-                self.tab = Tab::Performance;
-            }
+            self.held = b & 1 != 0;
         }
         if self.tab == Tab::Processes && event & 255 == KEY && event & (1 << 24) != 0 {
             // PS/2 set 1 codes with the E0 prefix in bit 8.

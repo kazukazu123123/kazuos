@@ -787,13 +787,14 @@ impl Manager {
             return true;
         }
         let r = self.bounds(i);
-        let win = self.win(i).unwrap();
-        let (client, (w, h)) = (win.client_rect(r), win.size);
-        self.win_mut(i).unwrap().enqueue(pointer(
-            (x - client.0).clamp(0, w - 1),
-            (y - client.1).clamp(0, h - 1),
-            b,
-        ));
+        let client = self.win(i).unwrap().client_rect(r);
+        // Captured drags report true client-relative coordinates,
+        // including outside the client rectangle. Clamping to the
+        // edge made buttons look pressed (and releases fire) while
+        // the cursor was actually outside the window.
+        self.win_mut(i)
+            .unwrap()
+            .enqueue(pointer(x - client.0, y - client.1, b));
         initial
     }
     fn resize(&mut self, i: usize, edges: u8, start: Rect, dx: i32, dy: i32, s: &Screen) {
