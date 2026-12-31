@@ -1,9 +1,28 @@
 use super::{Result, build::Files};
 use std::{
     fs::File,
-    io::{self, Seek},
+    io::{self, Cursor, Seek},
     path::Path,
 };
+
+pub fn initrd_bytes(files: &Files) -> Result<Vec<u8>> {
+    let mut apps = vec![("init", &files.init), ("desktop", &files.desktop)];
+    apps.extend(files.clients.iter().map(|(name, path)| (*name, path)));
+    let mut archive = Cursor::new(Vec::new());
+    for (i, (name, path)) in apps.into_iter().enumerate() {
+        let mut app = File::open(path)?;
+        let len = u32::try_from(app.metadata()?.len())?;
+        let path_in_image = format!("bin/{name}");
+        let mut member = cpio::newc::Builder::new(&path_in_image)
+            .ino(i as u32 + 1)
+            .mode(0o100755)
+            .nlink(1)
+            .write(archive, len);
+        io::copy(&mut app, &mut member)?;
+        archive = member.finish()?;
+    }
+    Ok(cpio::newc::trailer(archive)?.into_inner())
+}
 
 pub fn create(path: &Path, files: &Files) -> Result<()> {
     let mut disk = File::options()
@@ -32,20 +51,10 @@ pub fn create(path: &Path, files: &Files) -> Result<()> {
         let boot = root.create_dir("EFI")?.create_dir("BOOT")?;
         io::copy(&mut loader, &mut boot.create_file("BOOTX64.EFI")?)?;
         io::copy(&mut kernel, &mut root.create_file("KERNEL.ELF")?)?;
-        let mut archive = root.create_file("INITRD.CPIO")?;
-        for (i, (name, path)) in apps.into_iter().enumerate() {
-            let mut app = File::open(path)?;
-            let len = u32::try_from(app.metadata()?.len())?;
-            let path_in_image = format!("bin/{name}");
-            let mut member = cpio::newc::Builder::new(&path_in_image)
-                .ino(i as u32 + 1)
-                .mode(0o100755)
-                .nlink(1)
-                .write(archive, len);
-            io::copy(&mut app, &mut member)?;
-            archive = member.finish()?;
-        }
-        cpio::newc::trailer(archive)?;
+        io::copy(
+            &mut Cursor::new(initrd_bytes(files)?),
+            &mut root.create_file("INITRD.CPIO")?,
+        )?;
     }
     fs.unmount()?;
     eprintln!("FAT: {}", path.display());

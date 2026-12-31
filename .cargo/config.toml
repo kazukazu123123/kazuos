@@ -3,6 +3,7 @@ os-build = ["-Zscript", "scripts/os.rs", "build"]
 os-run = ["-Zscript", "scripts/os.rs", "run"]
 os-test = ["-Zscript", "scripts/os.rs", "test"]
 os-image = ["-Zscript", "scripts/os.rs", "image"]
+os-iso = ["-Zscript", "scripts/os.rs", "iso"]
 
 [target.x86_64-unknown-none]
 rustflags = ["-C", "relocation-model=static", "-C", "code-model=kernel"]

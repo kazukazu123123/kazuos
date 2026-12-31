@@ -8,6 +8,7 @@ fatfs = { version = "=0.3.6", default-features = false, features = ["std", "allo
 mod build;
 mod image;
 mod input;
+mod iso;
 mod run;
 mod test;
 
@@ -37,7 +38,7 @@ fn execute() -> Result<()> {
     let mut args = env::args().skip(1);
     let action = args
         .next()
-        .ok_or("use cargo os-build, os-image, os-run or os-test")?;
+        .ok_or("use cargo os-build, os-image, os-iso, os-run or os-test")?;
     let mut opt = Options {
         smoke: false,
         release: false,
@@ -94,6 +95,7 @@ fn execute() -> Result<()> {
     match action.as_str() {
         "build" => Ok(()),
         "image" => image::create(&out.join("kazuos.img"), &files),
+        "iso" => iso::create(&out, &files),
         "run" => run::launch(&out, &files, &opt, None),
         _ => Err("unknown action".into()),
     }

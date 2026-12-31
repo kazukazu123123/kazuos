@@ -40,9 +40,10 @@ Notes, Calculator, Paint, and Files can each be opened multiple times, with no f
 ```sh
 cargo os-test
 cargo os-image --release
+cargo os-iso --release
 ```
 
-These verify boot, scheduling, process isolation, IPC, shared buffers, automated PS/2 input, and GUI operation in two configurations, and check Ring 3 and kernel protection violations in a separate VM. The distributable boot image is `target/os/release/kazuos.img`. It is not an installer for real hardware.
+These verify boot, scheduling, process isolation, IPC, shared buffers, automated PS/2 input, and GUI operation in two configurations, and check Ring 3 and kernel protection violations in a separate VM. The distributable boot images are `target/os/release/kazuos.img` and the UEFI-bootable `target/os/release/kazuos.iso`. It is not an installer for real hardware.
 
 ## Reading order
 
