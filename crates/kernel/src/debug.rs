@@ -1,4 +1,4 @@
-use crate::hal::serial;
+use crate::{arch::interrupts, hal::serial};
 use core::{
     fmt::{self, Write},
     ptr,
@@ -197,13 +197,18 @@ pub fn panic_screen(stage: &str, info: &core::panic::PanicInfo, rip: u64, rsp: u
     CURSOR.store(0, Relaxed);
 }
 pub fn serial_line(s: &str) {
-    for b in s.bytes() {
-        serial::put(b);
-        klog_push(b);
-    }
-    serial::put(b'\r');
-    serial::put(b'\n');
-    klog_push(b'\n');
+    // One whole line at a time: without this, timer preemption
+    // lets another thread log in the middle of a line and the
+    // two lines interleave byte by byte in serial and klog.
+    interrupts::without_interrupts(|| {
+        for b in s.bytes() {
+            serial::put(b);
+            klog_push(b);
+        }
+        serial::put(b'\r');
+        serial::put(b'\n');
+        klog_push(b'\n');
+    });
 }
 // App LOG_WRITE output: serial only, never the klog ring and
 // never the GOP, so app text cannot masquerade as kernel log.
@@ -220,7 +225,9 @@ impl Write for SerialOnly {
     }
 }
 pub fn user_line(args: fmt::Arguments<'_>) {
-    let _ = SerialOnly.write_fmt(args);
+    interrupts::without_interrupts(|| {
+        let _ = SerialOnly.write_fmt(args);
+    });
 }
 struct Console;
 impl Write for Console {
@@ -232,7 +239,13 @@ impl Write for Console {
     }
 }
 pub fn print(args: fmt::Arguments<'_>) {
-    Console.write_fmt(args).expect("console formatting")
+    // Emit the whole formatted line with interrupts off, so a
+    // preempted log line cannot interleave with another thread's
+    // line (seen as "pid=" followed by a foreign log line and
+    // the value alone on the next line). Formatting here does
+    // not allocate, block, or borrow any bsp::Cell other than
+    // the klog ring itself.
+    interrupts::without_interrupts(|| Console.write_fmt(args).expect("console formatting"));
 }
 
 macro_rules! log {
