@@ -375,3 +375,53 @@ pub fn clock(c: &mut Canvas, uptime: u64) {
     ));
     c.text(c.w - PAD - width(s.text()), 0, 0xdae4f0, s.text());
 }
+
+// Titlebar context menu: Restore, Minimize, Maximize, Close.
+// Disabled items stay visible but dimmed, like Windows.
+pub const MENU_W: i32 = 148;
+pub const MENU_ITEM_H: i32 = 24;
+pub const MENU_ITEMS: usize = 4;
+pub fn menu_rect(x: i32, y: i32) -> Rect {
+    Rect(x, y, MENU_W, MENU_ITEM_H * MENU_ITEMS as i32 + 2)
+}
+pub fn menu_item_at(x: i32, y: i32, mx: i32, my: i32) -> Option<usize> {
+    let r = menu_rect(x, y);
+    if !r.contains(mx, my) {
+        return None;
+    }
+    let item = ((my - y - 1) / MENU_ITEM_H) as usize;
+    (item < MENU_ITEMS).then_some(item)
+}
+pub fn draw_menu(
+    c: &mut Canvas,
+    x: i32,
+    y: i32,
+    items: [(&str, bool); MENU_ITEMS],
+    hover: Option<usize>,
+) {
+    let r = menu_rect(x, y);
+    c.rect(r, 0x2a3442);
+    c.rect(Rect(r.0, r.1, r.2, 1), 0x5a6a7e);
+    c.rect(Rect(r.0, r.1 + r.3 - 1, r.2, 1), 0x5a6a7e);
+    c.rect(Rect(r.0, r.1, 1, r.3), 0x5a6a7e);
+    c.rect(Rect(r.0 + r.2 - 1, r.1, 1, r.3), 0x5a6a7e);
+    for (i, (label, enabled)) in items.iter().enumerate() {
+        let item = Rect(
+            x + 1,
+            y + 1 + i as i32 * MENU_ITEM_H,
+            MENU_W - 2,
+            MENU_ITEM_H,
+        );
+        if hover == Some(i) && *enabled {
+            c.rect(item, ACCENT);
+        }
+        let fg = if !enabled {
+            0x6a7684
+        } else if hover == Some(i) {
+            WHITE
+        } else {
+            0xd6dee8
+        };
+        c.text(item.0 + 10, item.1 + (MENU_ITEM_H - GLYPH_H) / 2, fg, label);
+    }
+}

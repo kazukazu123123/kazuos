@@ -321,6 +321,15 @@ struct SceneEntry {
     opaque: bool,
 }
 
+// Open titlebar context menu for one window.
+#[derive(Clone, Copy)]
+struct Menu {
+    id: usize,
+    x: i32,
+    y: i32,
+    hover: Option<usize>,
+}
+
 pub struct Manager {
     // Creator fd of the "desktop" channel clients send requests to.
     inbox: u64,
@@ -352,6 +361,10 @@ pub struct Manager {
     start_hover: bool,
     armed_start: bool,
     start_pressed: bool,
+    menu: Option<Menu>,
+    // Last titlebar press, for double-click maximize/restore:
+    // window ID, position, and time in nanoseconds.
+    last_title_click: Option<(usize, i32, i32, u64)>,
     // How long a closing window may take to exit itself before
     // it is force-terminated. Selftests shorten it.
     close_grace_ns: u64,
@@ -383,6 +396,8 @@ impl Manager {
             start_hover: false,
             armed_start: false,
             start_pressed: false,
+            menu: None,
+            last_title_click: None,
             close_grace_ns: 5_000_000_000,
             drag: None,
             capture: None,
@@ -797,6 +812,9 @@ impl Manager {
         self.invalidate_taskbar();
     }
     fn hide(&mut self, i: usize, close: bool) {
+        if self.menu.is_some_and(|menu| menu.id == i) {
+            self.close_menu();
+        }
         self.invalidate_id(i);
         self.invalidate_taskbar();
         if let Some(w) = self.win_mut(i) {
@@ -893,6 +911,28 @@ impl Manager {
             }
         }
     }
+    fn menu_items(&self, i: usize) -> [(&'static str, bool); shell::MENU_ITEMS] {
+        let win = self.win(i).unwrap();
+        let buttons = win.style.buttons;
+        [
+            ("Restore", win.maximized() && buttons & WND_BTN_MAX != 0),
+            ("Minimize", buttons & WND_BTN_MIN != 0),
+            ("Maximize", !win.maximized() && buttons & WND_BTN_MAX != 0),
+            ("Close", buttons & WND_BTN_CLOSE != 0),
+        ]
+    }
+    fn close_menu(&mut self) {
+        if let Some(menu) = self.menu.take() {
+            self.invalidate(shell::menu_rect(menu.x, menu.y));
+        }
+    }
+    fn menu_action(&mut self, i: usize, item: usize) {
+        match item {
+            0 | 2 => self.toggle_maximize(i),
+            1 => self.hide(i, false),
+            _ => self.request_close(i),
+        }
+    }
     fn titlebar_button(&self, x: i32, y: i32) -> Option<(usize, u64)> {
         let i = self
             .order
@@ -908,6 +948,17 @@ impl Manager {
     }
     fn press(&mut self, s: &Screen) {
         let (x, y) = (s.x, s.y);
+        if let Some(menu) = self.menu {
+            // A click on an enabled item runs it; any other
+            // click just closes the menu and goes no further.
+            let item = shell::menu_item_at(menu.x, menu.y, x, y)
+                .filter(|&item| self.win(menu.id).is_some() && self.menu_items(menu.id)[item].1);
+            self.close_menu();
+            if let Some(item) = item {
+                self.menu_action(menu.id, item);
+            }
+            return;
+        }
         if y >= s.h as i32 - TASKBAR {
             // A pager click changes the buttons without a focus change.
             self.invalidate_taskbar();
@@ -947,13 +998,36 @@ impl Manager {
             self.invalidate_id(i);
         } else if style.resizable && !win.maximized() && edge_at(r, x, y) != 0 {
             self.drag = Some(Drag::Resize(i, edge_at(r, x, y), r, x, y))
+        } else if style.titlebar
+            && !style.borderless
+            && y < r.1 + TITLE
+            && style.buttons & WND_BTN_MAX != 0
+            && self.last_title_click.is_some_and(|(id, px, py, at)| {
+                id == i
+                    && (x - px).abs() <= 4
+                    && (y - py).abs() <= 4
+                    && crate::now().saturating_sub(at) <= 500_000_000
+            })
+        {
+            // Titlebar double click toggles maximize/restore.
+            // Minimize lives on its button and in the titlebar
+            // right-click menu.
+            self.last_title_click = None;
+            self.toggle_maximize(i);
         } else if style.movable && !win.maximized() && !client.contains(x, y) {
             // Dragging starts from the frame: titlebar or border. A
             // borderless window has no frame, so it cannot be dragged
             // this way even when movable.
+            if style.titlebar && !style.borderless && y < r.1 + TITLE {
+                self.last_title_click = Some((i, x, y, crate::now()));
+            }
             self.drag = Some(Drag::Move(i, x - r.0, y - r.1))
         } else if client.contains(x, y) {
             self.capture = Some(i);
+        } else if style.titlebar && !style.borderless && y < r.1 + TITLE {
+            // Maximized titlebar: no drag, but remember the
+            // press so a double click can restore.
+            self.last_title_click = Some((i, x, y, crate::now()));
         }
     }
     // A right press raises the window under the cursor and, inside
@@ -963,8 +1037,36 @@ impl Manager {
     fn right_press(&mut self, s: &Screen) {
         let (x, y) = (s.x, s.y);
         if y >= s.h as i32 - TASKBAR {
+            self.close_menu();
             return;
         }
+        // Right press on a titlebar opens its context menu
+        // (Restore, Minimize, Maximize, Close).
+        if let Some(i) = self
+            .order
+            .iter()
+            .rev()
+            .copied()
+            .find(|&i| self.visible(i) && self.bounds(i).contains(x, y))
+        {
+            let r = self.bounds(i);
+            let win = self.win(i).unwrap();
+            if win.style.titlebar && !win.style.borderless && y < r.1 + TITLE {
+                self.raise(i);
+                self.close_menu();
+                let mx = x.min(s.w as i32 - shell::MENU_W);
+                let my = y.min(s.h as i32 - TASKBAR - shell::menu_rect(0, 0).3);
+                self.menu = Some(Menu {
+                    id: i,
+                    x: mx,
+                    y: my,
+                    hover: None,
+                });
+                self.invalidate(shell::menu_rect(mx, my));
+                return;
+            }
+        }
+        self.close_menu();
         let Some(i) = self
             .order
             .iter()
@@ -1103,6 +1205,14 @@ impl Manager {
                     }
                     self.hover_btn = btn_hover;
                 }
+                if let Some(menu) = &mut self.menu {
+                    let hover = shell::menu_item_at(menu.x, menu.y, x, y);
+                    if menu.hover != hover {
+                        menu.hover = hover;
+                        let rect = shell::menu_rect(menu.x, menu.y);
+                        self.invalidate(rect);
+                    }
+                }
                 // Start button hover, independent of any window
                 // focus. Leaving it clears the highlight.
                 let start_hover = self.tasks.start_contains(x, y);
@@ -1222,6 +1332,10 @@ impl Manager {
             42 | 54 => self.shift = down,
             56 => self.alt = down,
             29 | 0x11d => self.ctrl = down,
+            1 if down && self.menu.is_some() => {
+                self.close_menu();
+                return true;
+            }
             1 if self.ctrl && self.shift && down => {
                 self.launch(TASKMGR);
                 return true;
@@ -1350,6 +1464,14 @@ impl Manager {
                 self.start_pressed,
                 |i| self.label(i),
             );
+        }
+        if let Some(menu) = self.menu
+            && self.win(menu.id).is_some()
+        {
+            let items = self.menu_items(menu.id);
+            shell::draw_menu(&mut c, menu.x, menu.y, items, menu.hover);
+        }
+        if taskbar {
             s.mark_taskbar_fresh();
         }
     }

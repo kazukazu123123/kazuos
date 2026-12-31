@@ -251,6 +251,31 @@ impl Manager {
         self.click(s, max_btn.0 + 5, max_btn.1 + 5);
         self.start();
         assert_eq!(self.bounds(calc_id), before);
+        // Titlebar double click maximizes, and again restores.
+        self.click(s, before.0 + 60, before.1 + 14);
+        self.click(s, before.0 + 60, before.1 + 14);
+        self.start();
+        assert_eq!(
+            self.bounds(calc_id),
+            Rect(0, 0, s.w as i32, s.h as i32 - TASKBAR)
+        );
+        self.click(s, 60, 14);
+        self.click(s, 60, 14);
+        self.start();
+        assert_eq!(self.bounds(calc_id), before);
+        // Titlebar right-click menu: Minimize is item 1.
+        self.move_to(s, before.0 + 60, before.1 + 14, BUTTON_RIGHT);
+        self.move_to(s, before.0 + 60, before.1 + 14, 0);
+        let menu = self.menu.expect("titlebar menu open");
+        assert_eq!(menu.id, calc_id);
+        self.click(
+            s,
+            menu.x + 20,
+            menu.y + 1 + shell::MENU_ITEM_H + shell::MENU_ITEM_H / 2,
+        );
+        assert!(self.menu.is_none() && !self.visible(calc_id));
+        self.click(s, 481, bar);
+        assert_eq!(self.focus, Some(calc_id));
         let min_btn = shell::button_rect(before, WND_BTN_ALL, WND_BTN_MIN).unwrap();
         self.click(s, min_btn.0 + 5, min_btn.1 + 5);
         assert!(!self.visible(calc_id) && self.pid_of(calc_id) != 0);
