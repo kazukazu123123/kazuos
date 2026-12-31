@@ -328,7 +328,7 @@ impl Manager {
     pub fn new(s: &Screen) -> Self {
         Self {
             windows: Vec::new(),
-            launcher: Rect((s.w as i32 - 240) / 2, (s.h as i32 - 200) / 2, 240, 200),
+            launcher: Rect((s.w as i32 - 240) / 2, (s.h as i32 - 232) / 2, 240, 232),
             order: alloc::vec![LAUNCHER],
             scene: Vec::with_capacity(1),
             focus: Some(LAUNCHER),
@@ -928,6 +928,10 @@ impl Manager {
                 self.launch((code - 59) as usize, s);
                 return true;
             }
+            63 if down && !self.alt => {
+                self.launch(FILES, s);
+                return true;
+            }
             0x15b if down => {
                 self.raise(LAUNCHER);
                 return true;
@@ -1033,7 +1037,7 @@ impl Manager {
                 );
                 shell::launcher(&mut c, r, self.pressed);
                 if let Some(error) = self.error {
-                    c.text(r.0 + 15, r.1 + 174, 0xa02020, error)
+                    c.text(r.0 + 15, r.1 + r.3 - 26, 0xa02020, error)
                 }
             } else {
                 let w = self.win(i).unwrap();

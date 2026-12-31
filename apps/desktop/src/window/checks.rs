@@ -428,6 +428,23 @@ impl Manager {
         for code in [1, 42, 29] {
             self.event(s, Input::Key(code, false));
         }
+        // Files lists the root, enters /bin on a directory click,
+        // and returns with the Back button. Row geometry matches
+        // apps/files: list top 62, row height 18, name column 12.
+        self.event(s, Input::Key(63, true));
+        self.start();
+        let files_id = self.id_of(FILES);
+        assert_eq!(self.focus, Some(files_id));
+        self.check_label(files_id, 12, 64, "bin/", 0xe6ebf0, 0x161c26);
+        let Rect(x, y, _, _) = self.bounds(files_id);
+        let (x, y) = (x + BORDER, y + TITLE);
+        self.click(s, x + 40, y + 71);
+        self.start();
+        self.check_label(files_id, 12, 118, "files", 0xe6ebf0, 0x161c26);
+        self.click(s, x + 40, y + 21);
+        self.start();
+        self.check_label(files_id, 12, 64, "bin/", 0xe6ebf0, 0x161c26);
+        self.hide(files_id, true);
         self.check_instances(s);
         // At the minimum supported width, exercise the legacy page switcher
         // with more entries than fit on one page.

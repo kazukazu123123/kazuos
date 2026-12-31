@@ -53,6 +53,7 @@ pub extern "sysv64" fn _start(id: u64) -> ! {
         b"calculator",
         b"paint",
         b"taskmgr",
+        b"files",
     ] {
         assert!(bin.contains(&app), "missing /bin entry");
     }

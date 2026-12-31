@@ -9,7 +9,7 @@ use std::{
 // Open Notes with a real press and release on the centered launcher before typing.
 const COMMANDS: [&str; 6] = [
     r#"{"execute":"qmp_capabilities"}"#,
-    r#"{"execute":"input-send-event","arguments":{"events":[{"type":"rel","data":{"axis":"x","value":-40}},{"type":"rel","data":{"axis":"y","value":-48}},{"type":"btn","data":{"button":"left","down":true}}]}}"#,
+    r#"{"execute":"input-send-event","arguments":{"events":[{"type":"rel","data":{"axis":"x","value":-40}},{"type":"rel","data":{"axis":"y","value":-64}},{"type":"btn","data":{"button":"left","down":true}}]}}"#,
     r#"{"execute":"input-send-event","arguments":{"events":[{"type":"btn","data":{"button":"left","down":false}}]}}"#,
     r#"{"execute":"input-send-event","arguments":{"events":[{"type":"key","data":{"key":{"type":"qcode","data":"a"},"down":true}}]}}"#,
     r#"{"execute":"input-send-event","arguments":{"events":[{"type":"rel","data":{"axis":"x","value":12}},{"type":"rel","data":{"axis":"y","value":-7}},{"type":"btn","data":{"button":"left","down":true}}]}}"#,
