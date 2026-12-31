@@ -478,6 +478,32 @@ impl Manager {
         self.move_to(s, x + 40, y + 89, 0);
         self.start();
         self.check_label(files_id, 50, 93, "Launch", 0xe6ebf0, 0x2d4b69);
+        // Hover follows the mouse with no buttons held: moving
+        // to Info highlights it and un-highlights Launch. The
+        // compositor must deliver hover pointer events for this.
+        self.move_to(s, x + 60, y + 120, 0);
+        self.start();
+        self.check_label(files_id, 50, 93, "Launch", 0xe6ebf0, 0x202938);
+        self.check_label(files_id, 50, 115, "Info", 0xe6ebf0, 0x2d4b69);
+        // Pressing Launch shows the pressed shade and does not
+        // run it yet. Dragging off and releasing cancels the
+        // press, launches nothing, and leaves the menu open.
+        self.move_to(s, x + 60, y + 100, 1);
+        self.start();
+        self.check_label(files_id, 51, 94, "Launch", 0xe6ebf0, 0x1d3550);
+        assert_eq!(
+            self.windows.iter().filter(|w| w.app == CALCULATOR).count(),
+            calculators
+        );
+        self.move_to(s, x + 60, y + 190, 1);
+        self.move_to(s, x + 60, y + 190, 0);
+        self.start();
+        assert_eq!(
+            self.windows.iter().filter(|w| w.app == CALCULATOR).count(),
+            calculators
+        );
+        self.check_label(files_id, 50, 93, "Launch", 0xe6ebf0, 0x202938);
+        // A plain click (press and release on the item) runs it.
         self.click(s, x + 60, y + 100);
         self.start();
         assert_eq!(

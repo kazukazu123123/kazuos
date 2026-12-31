@@ -50,7 +50,7 @@ pub fn frame(c: &mut Canvas, r: Rect, i: usize, active: bool, title: &str, title
 pub fn button(r: Rect, i: usize) -> Rect {
     Rect(r.0 + BORDER + 11, r.1 + TITLE + 12 + 32 * i as i32, 150, 24)
 }
-pub fn launcher(c: &mut Canvas, r: Rect, pressed: Option<usize>) {
+pub fn launcher(c: &mut Canvas, r: Rect, pressed: Option<usize>, hover: Option<usize>) {
     c.rect(
         Rect(
             r.0 + BORDER,
@@ -67,6 +67,8 @@ pub fn launcher(c: &mut Canvas, r: Rect, pressed: Option<usize>) {
             INK,
             if pressed == Some(i) {
                 0x909090
+            } else if hover == Some(i) {
+                0xe2e2e2
             } else {
                 0xc8c8c8
             },

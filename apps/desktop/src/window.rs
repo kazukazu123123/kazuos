@@ -331,6 +331,11 @@ pub struct Manager {
     cascade: i32,
     drag: Option<Drag>,
     capture: Option<usize>,
+    // Client window currently receiving hover pointer events
+    // (no buttons held), so leaving it can be reported once.
+    hover: Option<usize>,
+    // Launcher button under the cursor, for its hover shade.
+    hover_launcher: Option<usize>,
     armed: Option<usize>,
     pressed: Option<usize>,
     buttons: u8,
@@ -361,6 +366,8 @@ impl Manager {
             pressed: None,
             drag: None,
             capture: None,
+            hover: None,
+            hover_launcher: None,
             buttons: 0,
             screen: (s.w as i32, s.h as i32),
             dirty: None,
@@ -728,6 +735,9 @@ impl Manager {
         if self.capture == Some(i) {
             self.capture = None
         }
+        if self.hover == Some(i) {
+            self.hover = None
+        }
         if self.focus == Some(i) {
             self.set_focus(None)
         }
@@ -856,6 +866,55 @@ impl Manager {
         }
         let Some(i) = self.capture else {
             if b == 0 {
+                // Hover: with no buttons held, the topmost client
+                // under the cursor still gets pointer events, so
+                // menus and buttons can highlight under the mouse.
+                // Without this, clients only ever saw the press
+                // position and hover never moved. Leaving a client
+                // is reported once with outside coordinates.
+                // The topmost window whose bounds cover the cursor
+                // owns hover; a frame covering a lower client must
+                // not let the lower client highlight.
+                let top = if y < s.h as i32 - TASKBAR {
+                    self.order
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&i| self.visible(i) && self.bounds(i).contains(x, y))
+                } else {
+                    None
+                };
+                let target = top.filter(|&i| {
+                    i != LAUNCHER
+                        && self
+                            .win(i)
+                            .is_some_and(|win| win.client_rect(self.bounds(i)).contains(x, y))
+                });
+                if self.hover != target {
+                    if let Some(old) = self.hover
+                        && let Some(win) = self.win_mut(old)
+                    {
+                        win.enqueue(pointer(-1, -1, 0));
+                    }
+                    self.hover = target;
+                }
+                if let Some(i) = target {
+                    let client = self.win(i).unwrap().client_rect(self.bounds(i));
+                    self.win_mut(i)
+                        .unwrap()
+                        .enqueue(pointer(x - client.0, y - client.1, 0));
+                }
+                // The launcher is drawn by the compositor itself,
+                // so its hover shade is tracked here instead.
+                let launcher_hover = if top == Some(LAUNCHER) {
+                    self.launcher_hit(x, y)
+                } else {
+                    None
+                };
+                if self.hover_launcher != launcher_hover {
+                    self.hover_launcher = launcher_hover;
+                    self.invalidate_id(LAUNCHER);
+                }
                 // Hover cursor: resize arrows on the edges of a
                 // resizable window. A movable frame keeps the
                 // normal arrow.
@@ -1108,7 +1167,7 @@ impl Manager {
                     self.label(i).text(),
                     true,
                 );
-                shell::launcher(&mut c, r, self.pressed);
+                shell::launcher(&mut c, r, self.pressed, self.hover_launcher);
                 if let Some(error) = self.error {
                     c.text(r.0 + 15, r.1 + r.3 - 26, 0xa02020, error)
                 }

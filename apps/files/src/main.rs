@@ -36,6 +36,10 @@ enum Action {
 struct Menu {
     rect: Rect,
     items: Vec<(&'static str, Action)>,
+    // Item the left press started on. It runs only when the
+    // button is released over the same item; releasing elsewhere
+    // cancels the press and leaves the menu open.
+    pressed: Option<usize>,
 }
 
 struct Entry {
@@ -194,7 +198,11 @@ impl Files {
             MENU_W,
             height,
         );
-        self.menu = Some(Menu { rect, items });
+        self.menu = Some(Menu {
+            rect,
+            items,
+            pressed: None,
+        });
     }
     fn run_action(&mut self, action: Action) {
         match action {
@@ -307,6 +315,7 @@ impl Files {
                 let left = b & BUTTON_LEFT != 0;
                 let right = b & BUTTON_RIGHT != 0;
                 let press_left = left && !self.held_left;
+                let release_left = !left && self.held_left;
                 let press_right = right && !self.held_right;
                 self.held_left = left;
                 self.held_right = right;
@@ -320,14 +329,17 @@ impl Files {
                     }
                     self.open_menu(c, x, y);
                 } else if press_left {
-                    if let Some(menu) = self.menu.take() {
-                        // A click on a menu item runs it; a click
-                        // anywhere else only closes the menu.
+                    if self.menu.is_some() {
+                        // Pressing a menu item only arms it and
+                        // shows the pressed shade. It runs on
+                        // release over the same item, below. A
+                        // press anywhere else closes the menu.
+                        let menu = self.menu.as_mut().unwrap();
                         if menu.rect.contains(x, y) {
                             let at = ((y - menu.rect.1) / MENU_ROW) as usize;
-                            if let Some(&(_, action)) = menu.items.get(at) {
-                                self.run_action(action);
-                            }
+                            menu.pressed = (at < menu.items.len()).then_some(at);
+                        } else {
+                            self.menu = None;
                         }
                     } else if self.back.update(BACK, x, y, b) && self.path != "/" {
                         self.parent();
@@ -357,6 +369,25 @@ impl Files {
                         }
                     }
                 } else {
+                    if release_left
+                        && let Some(menu) = self.menu.as_mut()
+                        && let Some(at) = menu.pressed.take()
+                    {
+                        // Release over the armed item runs it.
+                        // Release anywhere else cancels the press
+                        // and leaves the menu open for another try.
+                        let row = Rect(
+                            menu.rect.0,
+                            menu.rect.1 + at as i32 * MENU_ROW,
+                            MENU_W,
+                            MENU_ROW,
+                        );
+                        if row.contains(x, y) {
+                            let action = menu.items[at].1;
+                            self.menu = None;
+                            self.run_action(action);
+                        }
+                    }
                     // Drag and release only feed the scrollbar and
                     // the Back button release check.
                     if self.dragging {
@@ -465,13 +496,19 @@ impl Files {
                 let y = menu.rect.1 + i as i32 * MENU_ROW;
                 let hover =
                     Rect(menu.rect.0, y, MENU_W, MENU_ROW).contains(self.pointer.0, self.pointer.1);
-                if hover {
+                // Pressed is darker than hover and the label
+                // shifts a pixel, like a physical button going
+                // down. Dragging off the armed item drops the
+                // shade; dragging back restores it.
+                let pressed = hover && self.held_left && menu.pressed == Some(i);
+                if pressed || hover {
                     c.rect(
                         Rect(menu.rect.0 + 1, y + 1, MENU_W - 2, MENU_ROW - 2),
-                        0x2d4b69,
+                        if pressed { 0x1d3550 } else { 0x2d4b69 },
                     );
                 }
-                c.text(menu.rect.0 + 10, y + 4, FG, label);
+                let shift = i32::from(pressed);
+                c.text(menu.rect.0 + 10 + shift, y + 4 + shift, FG, label);
             }
         }
     }

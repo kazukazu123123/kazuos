@@ -94,7 +94,9 @@ pub const TITLES: [&str; 5] = ["Notes", "Calculator", "Paint", "Task Manager", "
 // press is captured by a window, dragging outside it reports
 // positions beyond the client rectangle instead of clamping to
 // its edge, so buttons un-press and a release outside does not
-// fire. Windows without the capture get no pointer events.
+// fire. With no buttons held, the topmost client under the
+// cursor receives hover events (buttons 0), and leaving it is
+// reported once with outside coordinates.
 pub fn pointer(x: i32, y: i32, b: u8) -> u64 {
     POINTER
         | ((x as i16 as u16 as u64) << 8)
