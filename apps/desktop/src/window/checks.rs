@@ -45,7 +45,7 @@ impl Manager {
         Canvas::new(pixels, width as i32, 14).text(0, 0, fg, s);
         let win = self.win(index).unwrap();
         for row in 0..14 {
-            let at = (y + row) * win.size.0 as usize + x;
+            let at = (y + row) * win.shown.0 as usize + x;
             assert_eq!(
                 &win.snapshot[at..at + width],
                 &pixels[row * width..(row + 1) * width]
@@ -267,6 +267,14 @@ impl Manager {
                 assert_eq!(clamp_client_size((2000, 2000), (1280, 760)), (1280, 760));
                 assert_eq!(clamp_client_size((10, 10), (1280, 760)), (MIN_W, MIN_H));
                 assert_eq!(clamp_client_size((464, 304), (1280, 760)), (464, 304));
+                // Snapshot preparation reports failure instead of
+                // aborting, and leaves the buffer untouched, so a
+                // resize that cannot allocate keeps the old size.
+                let mut buf = alloc::vec![1, 2, 3];
+                assert!(!prepare_snapshot(&mut buf, usize::MAX / 4));
+                assert_eq!(buf, [1, 2, 3]);
+                assert!(prepare_snapshot(&mut buf, 5));
+                assert_eq!(buf.len(), 5);
                 for dw in (-200..1600).step_by(37) {
                     for dh in (-200..1200).step_by(41) {
                         assert_eq!(
@@ -333,6 +341,31 @@ impl Manager {
                     s,
                 );
                 assert_eq!(self.win(paint_id).unwrap().size, size);
+                self.win_mut(paint_id).unwrap().enqueue_paint();
+                self.start();
+                assert_eq!(self.win(paint_id).unwrap().shown, size);
+                // A frame drawn before a resize commits at its own
+                // size. Dispatch a paint, resize before the reply
+                // is processed, and the displayed frame must stay
+                // at the old size until the new size commits.
+                {
+                    let win = self.win_mut(paint_id).unwrap();
+                    win.enqueue_paint();
+                    win.dispatch();
+                    assert!(win.busy && win.client_size == size);
+                }
+                let start = self.bounds(paint_id);
+                self.resize(paint_id, EDGE_R, start, 40, 0, s);
+                let win = self.win(paint_id).unwrap();
+                assert_eq!(win.size, (size.0 + 40, size.1));
+                assert_eq!(win.shown, size);
+                assert_eq!(win.snapshot.len(), (size.0 * size.1) as usize);
+                self.start();
+                let win = self.win(paint_id).unwrap();
+                assert_eq!(win.shown, (size.0 + 40, size.1));
+                assert_eq!(win.snapshot.len(), ((size.0 + 40) * size.1) as usize);
+                let grown = self.bounds(paint_id);
+                self.resize(paint_id, EDGE_R, grown, -40, 0, s);
                 self.win_mut(paint_id).unwrap().enqueue_paint();
             }
             self.start();

@@ -76,6 +76,31 @@ fn clamp_client_size(desired: (i32, i32), max: (i32, i32)) -> (i32, i32) {
     let max = (max.0.max(MIN_W), max.1.max(MIN_H));
     (desired.0.clamp(MIN_W, max.0), desired.1.clamp(MIN_H, max.1))
 }
+// Size a snapshot buffer to `pixels` without aborting on failure.
+// Allocation failure in this runtime aborts the process, so every
+// snapshot sized by a window resize goes through here first and
+// the caller keeps the old window state when this returns false.
+// The buffer is left unchanged on failure.
+fn prepare_snapshot(buf: &mut Vec<u32>, pixels: usize) -> bool {
+    if buf.capacity() < pixels && buf.try_reserve_exact(pixels - buf.len()).is_err() {
+        return false;
+    }
+    buf.resize(pixels, 0);
+    true
+}
+// Copy one committed frame into private RAM and report whether
+// every pixel is fully opaque. The caller guarantees the surface
+// behind `source` holds at least `dst.len()` pixels: it was grown
+// to the size the client was told to draw at before that PAINT was
+// dispatched, and surfaces never shrink.
+fn copy_frame(source: *const u32, dst: &mut [u32]) -> bool {
+    let mut opaque = true;
+    for (i, d) in dst.iter_mut().enumerate() {
+        *d = unsafe { source.add(i).read_volatile() };
+        opaque &= *d >> 24 == 255;
+    }
+    opaque
+}
 struct Window {
     // Monotonic desktop-chosen ID, stable while the window is open and
     // independent of the surface address the kernel allocated for it.
@@ -83,12 +108,28 @@ struct Window {
     pid: u64,
     app: usize,
     bounds: Rect,
+    // Requested client size. The bounds and PAINT events use this
+    // size even while the frame on screen is still the old size.
     size: (i32, i32),
+    // Size of the frame held in `snapshot`. It catches up with
+    // `size` only when a frame drawn at the requested size
+    // commits, so a reply drawn before a resize is displayed at
+    // its own size instead of being read with the new stride.
+    shown: (i32, i32),
+    // Size the client was last told to draw at, taken from the
+    // PAINT most recently dispatched. A COMMIT answers the one
+    // in-flight request, so its pixels have exactly this size.
+    client_size: (i32, i32),
     style: Style,
     visible: bool,
     busy: bool,
     source: *const u32,
     snapshot: Vec<u32>,
+    // Staging buffer for the next requested size, allocated
+    // fallibly during resize so a failed allocation keeps the
+    // old size. After a swap it holds the previous snapshot as
+    // spare capacity for the next resize.
+    pending_snapshot: Vec<u32>,
     // Every snapshot pixel has alpha 255. Only then may this window
     // occlude windows below it during recomposition.
     opaque: bool,
@@ -122,6 +163,17 @@ impl Window {
     fn enqueue_paint(&mut self) {
         self.enqueue(paint(self.size.0, self.size.1))
     }
+    // The displayed frame covers the whole client area and is
+    // fully opaque. Only then may this window occlude windows
+    // below it; while a resize is pending the old frame can be
+    // smaller than the bounds and must not hide what is under
+    // the uncovered strip.
+    fn fully_opaque(&self) -> bool {
+        self.opaque && self.shown == self.size
+    }
+    fn queue_has_paint(&self, size: (i32, i32)) -> bool {
+        (0..self.len).any(|i| self.queue[(self.head + i) % QUEUE] == paint(size.0, size.1))
+    }
     // Left, top and bottom frame insets for the current style.
     fn insets(&self) -> (i32, i32, i32) {
         if self.style.borderless {
@@ -140,8 +192,12 @@ impl Window {
         if self.busy || self.len == 0 {
             return;
         }
-        if call(IPC_SEND, self.pid, self.queue[self.head]).0 != 0 {
+        let event = self.queue[self.head];
+        if call(IPC_SEND, self.pid, event).0 != 0 {
             return;
+        }
+        if let Some(size) = paint_size(event) {
+            self.client_size = size;
         }
         self.busy = true;
         self.head = (self.head + 1) % QUEUE;
@@ -151,16 +207,38 @@ impl Window {
         assert!(self.busy && self.pid != 0);
         // A client has no new drawing request until its reply is copied.
         // Never trust it to provide a buffer address, length or stride.
-        let (w, h) = self.size;
-        self.opaque = true;
-        for (i, d) in self.snapshot[..(w * h) as usize].iter_mut().enumerate() {
-            *d = unsafe { self.source.add(i).read_volatile() };
-            self.opaque &= *d >> 24 == 255;
+        // The frame was drawn at `client_size`, the size from the
+        // PAINT that started this request. A resize since then does
+        // not change the stride of the pixels already drawn.
+        let drawn = self.client_size;
+        let pixels = (drawn.0 * drawn.1) as usize;
+        if drawn == self.size && self.shown != self.size {
+            // The requested size arrived. Resize prepared the
+            // staging buffer fallibly, so the swap cannot fail.
+            assert_eq!(self.pending_snapshot.len(), pixels);
+            self.opaque = copy_frame(self.source, &mut self.pending_snapshot);
+            core::mem::swap(&mut self.snapshot, &mut self.pending_snapshot);
+            self.shown = self.size;
+        } else if drawn == self.shown {
+            self.opaque = copy_frame(self.source, &mut self.snapshot[..pixels]);
+        } else if prepare_snapshot(&mut self.snapshot, pixels) {
+            // A frame from before the latest resize. Show it at
+            // its own size until the requested size commits. If
+            // the buffer cannot grow, keep the frame on screen;
+            // the pending size already has its buffer reserved.
+            self.opaque = copy_frame(self.source, &mut self.snapshot);
+            self.shown = drawn;
         }
         self.busy = false;
     }
     fn draw(&self, c: &mut Canvas, r: Rect) {
-        let (w, h) = self.size;
+        // The snapshot stride is the displayed size. While a
+        // resize is pending that frame can be larger or smaller
+        // than the requested client area, so clip it to the
+        // requested size and anchor it at the client origin.
+        let stride = self.shown.0;
+        let w = self.shown.0.min(self.size.0);
+        let h = self.shown.1.min(self.size.1);
         let client = self.client_rect(r);
         let (x, y) = (client.0, client.1);
         if self.blur && !self.opaque {
@@ -174,7 +252,7 @@ impl Window {
         let n = (right - left) as usize;
         for yy in y.max(0).max(c.clip.1)..(y + h).min(c.h).min(c.clip.1 + c.clip.3) {
             let p = (yy * c.w + left) as usize;
-            let q = ((yy - y) * w + left - x) as usize;
+            let q = ((yy - y) * stride + left - x) as usize;
             let src = &self.snapshot[q..q + n];
             if self.opaque {
                 c.px[p..p + n].copy_from_slice(src);
@@ -352,6 +430,16 @@ impl Manager {
             }
         }
         for w in &mut self.windows {
+            // A resize paint can be dropped when the queue is
+            // full. Keep asking until the requested size is in
+            // flight or queued, so the displayed frame cannot
+            // stay at the old size forever.
+            if w.shown != w.size
+                && !(w.busy && w.client_size == w.size)
+                && !w.queue_has_paint(w.size)
+            {
+                w.enqueue_paint();
+            }
             w.dispatch()
         }
         changed
@@ -421,6 +509,20 @@ impl Manager {
         // the surface address dynamically; running out of physical
         // memory is the only launch limit.
         let id = self.next_id;
+        let (w, h) = SIZES[app];
+        assert!(w as u64 <= SURFACE_MAX_W && h as u64 <= SURFACE_MAX_H);
+        // Private snapshot in the compositor heap, sized to the app.
+        // A stable copy keeps client writes out of the scene. It starts
+        // fully transparent until the client first commits. Allocate
+        // it fallibly before launching, so memory pressure reports
+        // the usual launch error instead of aborting the desktop.
+        let mut snapshot = Vec::new();
+        if !prepare_snapshot(&mut snapshot, (w * h) as usize) {
+            self.error = Some("Cannot start application");
+            self.invalidate_id(LAUNCHER);
+            self.raise(LAUNCHER);
+            return;
+        }
         let pid = call(APP_LAUNCH, id as u64, app as u64).0;
         if !(DESKTOP + 1..=u32::MAX as u64).contains(&pid) {
             self.error = Some("Cannot start application");
@@ -429,12 +531,6 @@ impl Manager {
             return;
         }
         self.next_id += 1;
-        let (w, h) = SIZES[app];
-        assert!(w as u64 <= SURFACE_MAX_W && h as u64 <= SURFACE_MAX_H);
-        // Private snapshot in the compositor heap, sized to the app.
-        // A stable copy keeps client writes out of the scene. It starts
-        // fully transparent until the client first commits.
-        let snapshot = alloc::vec![0; (w * h) as usize];
         let (fw, fh) = (w + 2 * BORDER, h + TITLE + BORDER);
         let off = self.cascade * 24;
         self.cascade = (self.cascade + 1) % 16;
@@ -449,11 +545,14 @@ impl Manager {
                 fh,
             ),
             size: (w, h),
+            shown: (w, h),
+            client_size: (w, h),
             style: Style::default(),
             visible: false,
             busy: false,
             source: os::grant(id as u64, false),
             snapshot,
+            pending_snapshot: Vec::new(),
             opaque: false,
             blur: false,
             queue: [0; QUEUE],
@@ -722,21 +821,27 @@ impl Manager {
         if r == old {
             return;
         }
-        if self.win(i).unwrap().size != (w, h)
-            && call(SURFACE_RESIZE, i as u64, w as u64 | (h as u64) << 32).0 != 0
-        {
-            // Out of memory for a bigger surface: keep the old size
-            // instead of telling the client a size it cannot draw.
-            return;
-        }
-        let win = self.win_mut(i).unwrap();
-        win.bounds = r;
-        if win.size != (w, h) {
+        if self.win(i).unwrap().size != (w, h) {
+            if call(SURFACE_RESIZE, i as u64, w as u64 | (h as u64) << 32).0 != 0 {
+                // Out of memory for a bigger surface: keep the old
+                // size instead of telling the client a size it
+                // cannot draw.
+                return;
+            }
+            // Reserve the staging snapshot for the new size before
+            // changing any window state. If it cannot be allocated,
+            // keep the old bounds and size; the grown surface is a
+            // harmless high-water mark. The frame on screen stays
+            // in `snapshot` at the old size until a frame drawn at
+            // the new size commits.
+            let win = self.win_mut(i).unwrap();
+            if !prepare_snapshot(&mut win.pending_snapshot, (w * h) as usize) {
+                return;
+            }
             win.size = (w, h);
-            win.snapshot = alloc::vec![0; (w * h) as usize];
-            win.opaque = false;
             win.enqueue_paint();
         }
+        self.win_mut(i).unwrap().bounds = r;
         self.invalidate(old.union(r));
     }
     pub fn event(&mut self, s: &mut Screen, event: Input) -> bool {
@@ -822,7 +927,9 @@ impl Manager {
             // above it lets it show through, so it must still draw.
             let r = self.bounds(i);
             let covered = self.order[z + 1..].iter().any(|&above| {
-                if !self.visible(above) || (above != LAUNCHER && !self.win(above).unwrap().opaque) {
+                if !self.visible(above)
+                    || (above != LAUNCHER && !self.win(above).unwrap().fully_opaque())
+                {
                     return false;
                 }
                 let a = self.bounds(above);
