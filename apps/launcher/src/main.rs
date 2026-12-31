@@ -27,12 +27,10 @@ fn button(c: &Canvas, i: usize) -> Rect {
 #[derive(Default)]
 struct Launcher {
     selected: usize,
-    hover: Option<usize>,
-    // Button the left press started on. It launches only when
-    // the button is released over the same entry, so dragging
-    // off cancels, like the old built-in panel.
-    armed: Option<usize>,
-    held_left: bool,
+    // One shared Button widget per catalog entry. A click
+    // fires on release over the entry where the press began,
+    // so dragging off cancels.
+    buttons: [Button; LAUNCHER_APP],
     styled: bool,
     status: Option<&'static str>,
     status_error: bool,
@@ -43,9 +41,6 @@ impl Launcher {
         let _ = ipc_send(desktop_fd(), LAUNCH_REQUEST | (app as u64) << 8);
         self.status = Some("Launching...");
         self.status_error = false;
-    }
-    fn hit(&self, c: &Canvas, x: i32, y: i32) -> Option<usize> {
-        (0..LAUNCHER_APP).find(|&i| button(c, i).contains(x, y))
     }
     fn frame(&mut self, event: u64, c: &mut Canvas) {
         if !self.styled {
@@ -75,23 +70,16 @@ impl Launcher {
             }
             POINTER => {
                 let (x, y, b) = coords(event);
-                // Press edges only: POINTER repeats the held level
-                // on every mouse packet during a drag.
-                let left = b & BUTTON_LEFT != 0;
-                let press = left && !self.held_left;
-                let release = !left && self.held_left;
-                self.held_left = left;
-                self.hover = self.hit(c, x, y);
-                if press {
-                    self.armed = self.hover;
-                    if let Some(i) = self.hover {
+                for i in 0..LAUNCHER_APP {
+                    let r = button(c, i);
+                    if self.buttons[i].update(r, x, y, b) {
+                        self.selected = i;
+                        self.launch(i);
+                    } else if self.buttons[i].pressed {
+                        // Pressing an entry also moves the
+                        // keyboard selection to it.
                         self.selected = i;
                     }
-                } else if release
-                    && let Some(i) = self.armed.take()
-                    && self.hover == Some(i)
-                {
-                    self.launch(i);
                 }
             }
             KEY if event & (1 << 24) != 0 => match (event >> 8) & 0x1ff {
@@ -104,26 +92,14 @@ impl Launcher {
         }
         self.draw(c);
     }
-    fn draw(&self, c: &mut Canvas) {
+    fn draw(&mut self, c: &mut Canvas) {
         c.fill(PANEL);
         for (i, label) in TITLES[..LAUNCHER_APP].iter().enumerate() {
-            let b = button(c, i);
-            let pressed = self.held_left && self.armed == Some(i) && self.hover == Some(i);
-            // The keyboard selection tints the button face so
-            // Enter has a visible target, without painting a
-            // halo behind the button.
-            let face = if pressed {
-                0x909090
-            } else if self.hover == Some(i) {
-                0xe2e2e2
-            } else if i == self.selected {
-                0xb9cde6
-            } else {
-                0xc8c8c8
-            };
-            c.framed(b, INK, face);
-            let shift = i32::from(pressed);
-            c.text(b.0 + 8 + shift, b.1 + 5 + shift, INK, label);
+            // The keyboard selection shows as the widget's
+            // selected state so Enter has a visible target.
+            self.buttons[i].selected = i == self.selected;
+            let r = button(c, i);
+            self.buttons[i].draw(c, r, label);
         }
         if let Some(status) = self.status {
             c.text(

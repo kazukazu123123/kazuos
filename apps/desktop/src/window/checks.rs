@@ -193,7 +193,7 @@ impl Manager {
         self.start();
         let launcher_id = self.id_of(LAUNCHER_APP);
         assert_eq!(self.focus, Some(launcher_id));
-        self.check_label(launcher_id, 24, 17, "Notes", INK, 0xb9cde6);
+        self.check_label(launcher_id, 24, 17, "Notes", 0xe6ebf0, 0x2d4b69);
         // Start is a plain button outside the window list: the
         // focused launcher does not light it, pressing it only
         // arms it, and releasing off it cancels the toggle.

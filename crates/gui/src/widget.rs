@@ -3,8 +3,7 @@ use super::{Canvas, GLYPH_H, Rect};
 // Shared button widget: one look and one click rule for every
 // app, instead of each app shading its own rectangles. The
 // palette is the dark slate and blue the client apps already
-// used, with rounded corners so controls read as KazuOS
-// controls rather than a copy of another system's buttons.
+// used, with square corners.
 //
 // A click fires only on release inside the button where the
 // press began. Dragging off un-presses it and releasing
@@ -88,8 +87,7 @@ pub(crate) fn draw_button(c: &mut Canvas, r: Rect, label: &str, state: State) {
         State::SelectedHover => (0x9db4cc, 0x35587e, 0xe6ebf0),
         State::Disabled => (0x465466, 0x202938, 0x96a5b4),
     };
-    c.round(r, 5, border);
-    c.round(Rect(r.0 + 1, r.1 + 1, r.2 - 2, r.3 - 2), 4, face);
+    c.framed(r, border, face);
     // The pressed label shifts a pixel, like a physical
     // button going down.
     let shift = i32::from(state == State::Pressed);
@@ -141,11 +139,14 @@ mod tests {
         let face = |b: &Button| {
             let mut pixels = [0; 64 * 24];
             b.draw(&mut Canvas::new(&mut pixels, 64, 24), r, "OK");
-            // Rounded corner stays transparent, face fills in.
-            assert_eq!(pixels[0], 0);
             pixels[12 * 64 + 40]
         };
         assert_eq!(face(&Button::default()), 0x2d3746 | OPAQUE);
+        // Square corners: the corner pixel is border, not clear.
+        let mut pixels = [0; 64 * 24];
+        Button::default().draw(&mut Canvas::new(&mut pixels, 64, 24), r, "OK");
+        assert_eq!(pixels[0], 0x5fa5dc | OPAQUE);
+        assert_eq!(pixels[63], 0x5fa5dc | OPAQUE);
         let mut b = Button {
             hovered: true,
             ..Button::default()
