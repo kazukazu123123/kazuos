@@ -283,13 +283,11 @@ impl Manager {
             Tab::Processes => self.draw_processes(c),
             Tab::Performance => self.draw_performance(c),
         }
-        c.rect(Rect(8, c.h - 34, c.w - 16, 1), 0x465466);
         if self.tab == Tab::Processes {
+            c.rect(Rect(8, c.h - 34, c.w - 16, 1), 0x465466);
             let summary = Label::<48>::format(format_args!("Processes: {}", self.rows.len()));
             c.text(12, c.h - 24, DIM, summary.text());
             c.text(360, c.h - 24, DIM, "3,579,545 ticks/sec");
-        } else {
-            c.text(12, c.h - 24, DIM, "Updated every 500 ms, last 30 s");
         }
     }
 
@@ -383,7 +381,7 @@ impl Manager {
             let label = Label::<16>::format(format_args!("{}.{}%", tenths / 10, tenths % 10));
             c.text(bar.0 + bar.2 / 2 - 20, bar.1 + 1, FG, label.text());
         }
-        let graph_h = c.h - 184 - 40;
+        let graph_h = c.h - 184 - 12;
         if graph_h >= 24 {
             graph(
                 c,
