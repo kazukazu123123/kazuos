@@ -248,6 +248,28 @@ pub fn process_info(index: usize) -> (u64, u64, u64, bool) {
     })
 }
 
+// MEMORY_INFO reports physical frame use for the task manager's
+// Performance tab. It carries the same permission as GET_PROCESS_INFO.
+pub fn memory_info() -> (u64, u64, u64, bool) {
+    let allowed = RUN.with(|s| {
+        matches!(
+            s.slots[s.current].image,
+            Some(kazuos_abi::TASKMGR | kazuos_abi::DESKTOP_IMAGE)
+        )
+    });
+    if !allowed {
+        return (kazuos_abi::DENIED, 0, 0, false);
+    }
+    // The boot task owns the frames for the whole session, as in spawn.
+    // Reading the counters with interrupts off keeps the pair consistent
+    // against frame allocation in interrupt context.
+    let (free, used) = interrupts::without_interrupts(|| {
+        let (_, frames) = unsafe { take_kernel() };
+        frames.stats()
+    });
+    (used, free, used + free, false)
+}
+
 // Ordinary GUI clients can suspend only at a completed trap boundary. They
 // never park with live kernel resources. The desktop itself is not cancellable.
 pub fn stop_client(thread: &Thread) {

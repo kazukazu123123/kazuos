@@ -28,6 +28,17 @@ const COL_PROTECTED: i32 = 424;
 // delta over a sampling window divided by the elapsed wall time in
 // ticks, so idle time is included in the denominator.
 const TICKS_PER_SEC: u128 = 3_579_545;
+const TAB_PROCESSES: Rect = Rect(12, 6, 104, 26);
+const TAB_PERFORMANCE: Rect = Rect(124, 6, 128, 26);
+// One sample per 500 ms timer refresh, so the graphs cover 30 seconds.
+const HISTORY: usize = 60;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Tab {
+    #[default]
+    Processes,
+    Performance,
+}
 
 #[derive(Clone, Copy, Default)]
 struct Process {
@@ -59,6 +70,17 @@ struct Manager {
     prev: Vec<(u64, usize, u64)>,
     prev_at: u64,
     shown: Vec<(u64, Option<u32>)>,
+    tab: Tab,
+    // Total CPU use in tenths of a percent, as 100 percent minus idle.
+    total_cpu: Option<u32>,
+    cpu_history: Vec<u32>,
+    // Physical frame bytes from MEMORY_INFO, with the used share in
+    // tenths of a percent for the bar and graph.
+    mem_used: u64,
+    mem_free: u64,
+    mem_total: u64,
+    mem_percent: Option<u32>,
+    mem_history: Vec<u32>,
 }
 
 impl Manager {
@@ -89,6 +111,7 @@ impl Manager {
         }
         self.rows.sort_unstable_by_key(|p| p.pid);
         self.sample_cpu();
+        self.sample_performance();
         if !self.rows.iter().any(|p| Some(p.pid) == self.selected) {
             self.selected = None;
         }
@@ -133,6 +156,26 @@ impl Manager {
                 .and_then(|(_, cpu)| *cpu);
         }
     }
+    fn sample_performance(&mut self) {
+        self.total_cpu = self
+            .rows
+            .iter()
+            .find(|p| p.image == IDLE_IMAGE)
+            .and_then(|p| p.cpu)
+            .map(|idle| 1000 - idle.min(1000));
+        if let Some(cpu) = self.total_cpu {
+            push_history(&mut self.cpu_history, cpu);
+        }
+        let (used, free, total) = call(MEMORY_INFO, 0, 0);
+        if total > 0 && used != DENIED {
+            self.mem_used = used;
+            self.mem_free = free;
+            self.mem_total = total;
+            let percent = (u128::from(used) * 1000 / u128::from(total)).min(1000) as u32;
+            self.mem_percent = Some(percent);
+            push_history(&mut self.mem_history, percent);
+        }
+    }
     fn visible_rows(c: &Canvas) -> usize {
         ((c.h - 34 - TOP) / ROW).max(1) as usize
     }
@@ -168,7 +211,16 @@ impl Manager {
         self.scroll = self.scroll.min(self.max_scroll(c));
     }
     fn frame(&mut self, event: u64, c: &mut Canvas) {
-        if event & 255 == KEY && event & (1 << 24) != 0 {
+        if event & 255 == POINTER {
+            let (x, y, b) = coords(event);
+            if b & 1 != 0 && TAB_PROCESSES.contains(x, y) {
+                self.tab = Tab::Processes;
+            }
+            if b & 1 != 0 && TAB_PERFORMANCE.contains(x, y) {
+                self.tab = Tab::Performance;
+            }
+        }
+        if self.tab == Tab::Processes && event & 255 == KEY && event & (1 << 24) != 0 {
             // PS/2 set 1 codes with the E0 prefix in bit 8.
             let page = Self::visible_rows(c);
             match (event >> 8) & 0x1ff {
@@ -180,7 +232,7 @@ impl Manager {
             }
             self.scroll = self.scroll.min(self.max_scroll(c));
         }
-        if event & 255 == POINTER {
+        if self.tab == Tab::Processes && event & 255 == POINTER {
             let (x, y, b) = coords(event);
             let bar = Self::bar(c);
             if b & 1 != 0 && bar.contains(x, y) {
@@ -215,6 +267,33 @@ impl Manager {
         }
         self.scroll = self.scroll.min(self.max_scroll(c));
         c.fill(0x161c26);
+        for (rect, label, tab) in [
+            (TAB_PROCESSES, "Processes", Tab::Processes),
+            (TAB_PERFORMANCE, "Performance", Tab::Performance),
+        ] {
+            if self.tab == tab {
+                c.framed(rect, 0x7d93ad, 0x2d4b69);
+                c.text(rect.0 + 10, rect.1 + 6, FG, label);
+            } else {
+                c.framed(rect, 0x465466, 0x202938);
+                c.text(rect.0 + 10, rect.1 + 6, DIM, label);
+            }
+        }
+        match self.tab {
+            Tab::Processes => self.draw_processes(c),
+            Tab::Performance => self.draw_performance(c),
+        }
+        c.rect(Rect(8, c.h - 34, c.w - 16, 1), 0x465466);
+        if self.tab == Tab::Processes {
+            let summary = Label::<48>::format(format_args!("Processes: {}", self.rows.len()));
+            c.text(12, c.h - 24, DIM, summary.text());
+            c.text(360, c.h - 24, DIM, "3,579,545 ticks/sec");
+        } else {
+            c.text(12, c.h - 24, DIM, "Updated every 500 ms, last 30 s");
+        }
+    }
+
+    fn draw_processes(&mut self, c: &mut Canvas) {
         for (x, s) in [
             (COL_PID, "PID"),
             (COL_MEMORY, "Memory (KiB)"),
@@ -222,7 +301,7 @@ impl Manager {
             (COL_TICKS, "CPU ticks"),
             (COL_IMAGE, "Image"),
         ] {
-            c.text(x, 18, FG, s);
+            c.text(x, 36, FG, s);
         }
         self.end_enabled = self.rows[..]
             .iter()
@@ -270,10 +349,49 @@ impl Manager {
             c.framed(END, 0x465466, 0x202938);
             c.text(END.0 + 8, END.1 + 8, DIM, "End task");
         }
-        c.rect(Rect(8, c.h - 34, c.w - 16, 1), 0x465466);
-        let summary = Label::<48>::format(format_args!("Processes: {}", self.rows.len()));
-        c.text(12, c.h - 24, DIM, summary.text());
-        c.text(360, c.h - 24, DIM, "3,579,545 ticks/sec");
+    }
+    fn draw_performance(&self, c: &mut Canvas) {
+        c.text(12, 44, FG, "CPU");
+        match self.total_cpu {
+            Some(tenths) => {
+                let label = Label::<16>::format(format_args!("{}.{}%", tenths / 10, tenths % 10));
+                c.text(64, 44, DIM, label.text());
+            }
+            None => c.text(64, 44, DIM, "-"),
+        }
+        c.text(160, 44, DIM, "total, 100% minus idle");
+        graph(c, Rect(12, 62, c.w - 24, 72), &self.cpu_history, 0x4cc38a);
+        c.text(12, 142, FG, "Memory");
+        if self.mem_total > 0 {
+            let label = Label::<64>::format(format_args!(
+                "{} MiB used / {} MiB total, {} MiB free",
+                self.mem_used / 1048576,
+                self.mem_total / 1048576,
+                self.mem_free / 1048576
+            ));
+            c.text(88, 142, DIM, label.text());
+        } else {
+            c.text(88, 142, DIM, "-");
+        }
+        let bar = Rect(12, 160, c.w - 24, 16);
+        c.framed(bar, 0x465466, 0x10151f);
+        if let Some(tenths) = self.mem_percent {
+            let width = (bar.2 - 2) * tenths as i32 / 1000;
+            if width > 0 {
+                c.rect(Rect(bar.0 + 1, bar.1 + 1, width, bar.3 - 2), 0x3a7ca5);
+            }
+            let label = Label::<16>::format(format_args!("{}.{}%", tenths / 10, tenths % 10));
+            c.text(bar.0 + bar.2 / 2 - 20, bar.1 + 1, FG, label.text());
+        }
+        let graph_h = c.h - 184 - 40;
+        if graph_h >= 24 {
+            graph(
+                c,
+                Rect(12, 184, c.w - 24, graph_h),
+                &self.mem_history,
+                0x5aa9e6,
+            );
+        }
     }
 }
 
@@ -281,4 +399,35 @@ impl Manager {
 pub extern "sysv64" fn _start(_: u64) -> ! {
     let mut manager = Manager::default();
     kazuos_runtime::client::run(TASKMGR, |event, c| manager.frame(event, c))
+}
+fn push_history(history: &mut Vec<u32>, value: u32) {
+    if history.len() == HISTORY {
+        history.remove(0);
+    }
+    history.push(value);
+}
+
+// Line graph of tenths of a percent, oldest sample at the left edge.
+// The newest sample is pinned to the right edge so the line scrolls
+// left as samples arrive, like the Windows performance graphs.
+fn graph(c: &mut Canvas, rect: Rect, history: &[u32], color: u32) {
+    c.framed(rect, 0x465466, 0x10151f);
+    for quarter in 1..4 {
+        let y = rect.1 + rect.3 * quarter / 4;
+        c.rect(Rect(rect.0 + 1, y, rect.2 - 2, 1), 0x202938);
+    }
+    let point = |i: usize, tenths: u32| {
+        let x = rect.0 + rect.2
+            - 2
+            - (history.len() - 1 - i) as i32 * (rect.2 - 4) / (HISTORY as i32 - 1);
+        let y = rect.1 + rect.3 - 2 - tenths as i32 * (rect.3 - 4) / 1000;
+        (x, y)
+    };
+    for i in 1..history.len() {
+        c.line(point(i - 1, history[i - 1]), point(i, history[i]), 1, color);
+    }
+    if let Some(&last) = history.last() {
+        let (x, y) = point(history.len() - 1, last);
+        c.rect(Rect(x - 1, y - 1, 3, 3), color);
+    }
 }

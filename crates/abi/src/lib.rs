@@ -62,6 +62,9 @@ pub const LOG_WRITE: u64 = 19;
 pub const MEM_ALLOC: u64 = 20;
 pub const MEM_FREE: u64 = 21;
 pub const SURFACE_RESIZE: u64 = 22;
+// Desktop / taskmgr only. Returns used frame bytes in RAX, free frame
+// bytes in RDX and their sum, the usable RAM total, in RCX.
+pub const MEMORY_INFO: u64 = 23;
 pub const SURFACE_MAX_W: u64 = 4096;
 pub const SURFACE_MAX_H: u64 = 4096;
 // Pages backing a w by h ARGB8888 surface.

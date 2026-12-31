@@ -51,6 +51,7 @@ pub fn dispatch(n: u64, a: u64, b: u64) -> (u64, u64, u64, bool) {
         APP_LAUNCH | APP_TERMINATE | SURFACE_RESIZE if scheduler::pid() != DESKTOP => DENIED,
         APP_LAUNCH | APP_TERMINATE | SURFACE_RESIZE => crate::process::request(n, a, b),
         GET_PROCESS_INFO => return scheduler::process_info(a as usize),
+        MEMORY_INFO => return scheduler::memory_info(),
         START_SESSION if scheduler::pid() == INIT_PID => crate::process::start_session(),
         START_SESSION => DENIED,
         SURFACE_INFO => match crate::arch::paging::user::grant(a) {
