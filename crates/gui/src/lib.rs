@@ -45,6 +45,17 @@ pub const POINTER: u64 = 6;
 pub const SET_BLUR: u64 = 7;
 // Client to compositor: style bits in bits 8 and up.
 pub const SET_STYLE: u64 = 8;
+// Files to compositor: launch the app index in bits 8 and up. The
+// compositor stays the launch authority, so APP_LAUNCH remains
+// desktop-only and Files needs no extra kernel permission. The
+// compositor answers the requesting window with LAUNCH_RESULT and
+// a result code in bits 8 and up: 0 on success, otherwise the
+// error code APP_LAUNCH returned, such as OUT_OF_MEMORY.
+pub const LAUNCH_REQUEST: u64 = 9;
+pub const LAUNCH_RESULT: u64 = 10;
+// Pointer button bits, as reported by the PS/2 mouse.
+pub const BUTTON_LEFT: u8 = 1;
+pub const BUTTON_RIGHT: u8 = 2;
 pub const STYLE_BORDERLESS: u64 = 1 << 8;
 pub const STYLE_TITLEBAR: u64 = 1 << 9;
 pub const STYLE_MOVABLE: u64 = 1 << 10;

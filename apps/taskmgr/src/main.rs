@@ -213,11 +213,17 @@ impl Manager {
         self.scroll = self.scroll.min(self.max_scroll(c));
     }
     fn frame(&mut self, event: u64, c: &mut Canvas) {
+        // Press edge for this event. POINTER repeats with the
+        // button held on every mouse packet during a drag, so
+        // row selection and scrollbar grabs must not act on the
+        // held level, or one drag becomes a stream of clicks.
+        let mut press = false;
         if event & 255 == POINTER {
             let (x, y, b) = coords(event);
+            press = b & 1 != 0 && !self.held;
             // Tabs switch on the initial press only, not when a
             // drag that started elsewhere crosses over them.
-            if b & 1 != 0 && !self.held {
+            if press {
                 if TAB_PROCESSES.contains(x, y) {
                     self.tab = Tab::Processes;
                 }
@@ -242,7 +248,7 @@ impl Manager {
         if self.tab == Tab::Processes && event & 255 == POINTER {
             let (x, y, b) = coords(event);
             let bar = Self::bar(c);
-            if b & 1 != 0 && bar.contains(x, y) {
+            if press && bar.contains(x, y) {
                 self.dragging = true;
             }
             if self.dragging {
@@ -251,7 +257,7 @@ impl Manager {
                 } else {
                     self.dragging = false;
                 }
-            } else if b & 1 != 0 && (8..bar.0 - 4).contains(&x) && (TOP..c.h - 34).contains(&y) {
+            } else if press && (8..bar.0 - 4).contains(&x) && (TOP..c.h - 34).contains(&y) {
                 // Select from the list the user saw, never from a
                 // refreshed row number.
                 let row = self.scroll + ((y - TOP) / ROW) as usize;

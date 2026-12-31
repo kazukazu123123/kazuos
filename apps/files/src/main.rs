@@ -5,7 +5,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use kazuos_abi::*;
 use kazuos_gui::*;
-use kazuos_runtime::{dir_read, file_close, file_open, file_read};
+use kazuos_runtime::{call, dir_read, file_close, file_open, file_read, ipc_send};
 
 // Read-only file manager over the file syscalls. The initramfs is
 // the root and /dev is a virtual tree, so one listing covers both.
@@ -19,6 +19,23 @@ const COL_NAME: i32 = 12;
 const COL_KIND: i32 = 300;
 const COL_SIZE: i32 = 380;
 const BAR_W: i32 = 10;
+const MENU_W: i32 = 160;
+const MENU_ROW: i32 = 22;
+// A second click on the same row within this window opens it.
+const DOUBLE_CLICK_NS: u64 = 500_000_000;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Open,
+    Launch(usize),
+    Info,
+    Refresh,
+    Back,
+}
+struct Menu {
+    rect: Rect,
+    items: Vec<(&'static str, Action)>,
+}
 
 struct Entry {
     name: String,
@@ -34,6 +51,15 @@ struct Files {
     scroll: usize,
     back: Button,
     dragging: bool,
+    // Button levels from the previous pointer event. Clicks fire
+    // on the press edge only: POINTER repeats with the button held
+    // for every mouse packet while dragging, and treating the
+    // level as a click spammed directory entries open.
+    held_left: bool,
+    held_right: bool,
+    last_click: Option<(usize, u64)>,
+    menu: Option<Menu>,
+    pointer: (i32, i32),
     status: String,
     preview: String,
     loaded: bool,
@@ -46,6 +72,8 @@ impl Files {
         }
         self.entries.clear();
         self.selected = None;
+        self.menu = None;
+        self.last_click = None;
         self.scroll = 0;
         self.preview.clear();
         if self.path != "/" {
@@ -104,6 +132,21 @@ impl Files {
             self.load();
         }
     }
+    // The launchable app index for an entry, when it is one of
+    // the fixed catalog binaries in /bin. Other files, including
+    // /bin/init and /bin/desktop, cannot be launched from here.
+    fn launchable(&self, entry: &Entry) -> Option<usize> {
+        if self.path != "/bin" || entry.kind != FILE_KIND_FILE {
+            return None;
+        }
+        APPS.iter().position(|app| *app == entry.name)
+    }
+    fn launch(&mut self, app: usize) {
+        // The compositor is the launch authority and answers with
+        // LAUNCH_RESULT; APP_LAUNCH itself stays desktop-only.
+        ipc_send(DESKTOP, LAUNCH_REQUEST | (app as u64) << 8);
+        self.status = alloc::format!("Launching {}...", APPS[app]);
+    }
     fn open_selected(&mut self) {
         let Some(entry) = self.selected.and_then(|i| self.entries.get(i)) else {
             return;
@@ -115,8 +158,53 @@ impl Files {
             self.path = self.join(&name);
             self.status.clear();
             self.load();
+        } else if let Some(app) = self.launchable(entry) {
+            self.launch(app);
         } else {
             self.show_info();
+        }
+    }
+    fn row_at(&self, c: &Canvas, x: i32, y: i32) -> Option<usize> {
+        let bar = Self::bar(c);
+        if !(8..bar.0 - 4).contains(&x) || !(TOP..c.h - FOOTER).contains(&y) {
+            return None;
+        }
+        let row = self.scroll + ((y - TOP) / ROW) as usize;
+        (row < self.entries.len()).then_some(row)
+    }
+    fn open_menu(&mut self, c: &Canvas, x: i32, y: i32) {
+        let mut items: Vec<(&'static str, Action)> = Vec::new();
+        if let Some(entry) = self.selected.and_then(|i| self.entries.get(i)) {
+            if entry.kind == FILE_KIND_DIR {
+                items.push(("Open", Action::Open));
+            } else if let Some(app) = self.launchable(entry) {
+                items.push(("Launch", Action::Launch(app)));
+            }
+            items.push(("Info", Action::Info));
+        }
+        items.push(("Refresh", Action::Refresh));
+        if self.path != "/" {
+            items.push(("Back", Action::Back));
+        }
+        let height = MENU_ROW * items.len() as i32;
+        let rect = Rect(
+            x.clamp(0, (c.w - MENU_W).max(0)),
+            y.clamp(0, (c.h - height).max(0)),
+            MENU_W,
+            height,
+        );
+        self.menu = Some(Menu { rect, items });
+    }
+    fn run_action(&mut self, action: Action) {
+        match action {
+            Action::Open => self.open_selected(),
+            Action::Launch(app) => self.launch(app),
+            Action::Info => self.show_info(),
+            Action::Refresh => {
+                self.status.clear();
+                self.load();
+            }
+            Action::Back => self.parent(),
         }
     }
     fn show_info(&mut self) {
@@ -199,35 +287,86 @@ impl Files {
             self.load();
         }
         match event & 255 {
+            LAUNCH_RESULT => {
+                let code = event >> 8;
+                self.status = if code == 0 {
+                    String::from("Launched")
+                } else if code == OUT_OF_MEMORY {
+                    String::from("Out of memory")
+                } else {
+                    String::from("Cannot start application")
+                };
+            }
             POINTER => {
                 let (x, y, b) = coords(event);
-                if self.back.update(BACK, x, y, b) && self.path != "/" {
-                    self.parent();
-                }
-                let bar = Self::bar(c);
-                if b & 1 != 0 && bar.contains(x, y) && self.max_scroll(c) > 0 {
-                    self.dragging = true;
-                }
-                if self.dragging {
-                    if b & 1 != 0 {
-                        self.scroll_to(c, y);
-                    } else {
-                        self.dragging = false;
-                    }
-                } else if b & 1 != 0
-                    && (8..bar.0 - 4).contains(&x)
-                    && (TOP..c.h - FOOTER).contains(&y)
-                {
-                    let row = self.scroll + ((y - TOP) / ROW) as usize;
-                    if row < self.entries.len() {
+                self.pointer = (x, y);
+                // Press edges only. The held levels repeat on every
+                // mouse packet during a drag, so acting on the
+                // level turned one drag into a stream of clicks.
+                let left = b & BUTTON_LEFT != 0;
+                let right = b & BUTTON_RIGHT != 0;
+                let press_left = left && !self.held_left;
+                let press_right = right && !self.held_right;
+                self.held_left = left;
+                self.held_right = right;
+                if press_right {
+                    // Right click selects the row under the cursor
+                    // and opens the context menu there. On empty
+                    // space the menu offers Refresh and Back.
+                    if let Some(row) = self.row_at(c, x, y) {
                         self.selected = Some(row);
-                        // Clicking a directory enters it. Clicking a
-                        // file only selects it and shows its info.
-                        if self.entries[row].kind == FILE_KIND_DIR {
-                            self.open_selected();
-                        } else {
-                            self.show_info();
+                        self.show_info();
+                    }
+                    self.open_menu(c, x, y);
+                } else if press_left {
+                    if let Some(menu) = self.menu.take() {
+                        // A click on a menu item runs it; a click
+                        // anywhere else only closes the menu.
+                        if menu.rect.contains(x, y) {
+                            let at = ((y - menu.rect.1) / MENU_ROW) as usize;
+                            if let Some(&(_, action)) = menu.items.get(at) {
+                                self.run_action(action);
+                            }
                         }
+                    } else if self.back.update(BACK, x, y, b) && self.path != "/" {
+                        self.parent();
+                    } else {
+                        // Keep the Back button state in sync even
+                        // when the press lands elsewhere.
+                        self.back.update(BACK, x, y, b);
+                        let bar = Self::bar(c);
+                        if bar.contains(x, y) && self.max_scroll(c) > 0 {
+                            self.dragging = true;
+                            self.scroll_to(c, y);
+                        } else if let Some(row) = self.row_at(c, x, y) {
+                            self.selected = Some(row);
+                            self.show_info();
+                            // Double click opens: a directory is
+                            // entered, a /bin catalog binary is
+                            // launched. A single click only selects.
+                            let now = call(MONOTONIC_NS, 0, 0).0;
+                            let double = matches!(self.last_click,
+                                Some((at, when)) if at == row
+                                    && now.saturating_sub(when) <= DOUBLE_CLICK_NS);
+                            self.last_click = Some((row, now));
+                            if double {
+                                self.last_click = None;
+                                self.open_selected();
+                            }
+                        }
+                    }
+                } else {
+                    // Drag and release only feed the scrollbar and
+                    // the Back button release check.
+                    if self.dragging {
+                        if left {
+                            self.scroll_to(c, y);
+                        } else {
+                            self.dragging = false;
+                        }
+                    }
+                    if self.back.update(BACK, x, y, b) && self.path != "/" {
+                        self.parent();
                     }
                 }
             }
@@ -235,6 +374,7 @@ impl Files {
                 // PS/2 set 1 codes with the E0 prefix in bit 8.
                 let page = Self::visible_rows(c);
                 match (event >> 8) & 0x1ff {
+                    1 => self.menu = None,
                     0x148 => {
                         self.selected = Some(
                             self.selected
@@ -251,7 +391,10 @@ impl Files {
                     }
                     0x149 => self.scroll = self.scroll.saturating_sub(page),
                     0x151 => self.scroll += page,
-                    28 | 0x11c => self.open_selected(),
+                    28 | 0x11c => {
+                        self.menu = None;
+                        self.open_selected();
+                    }
                     14 | 0x14b if self.path != "/" => self.parent(),
                     _ => {}
                 }
@@ -314,6 +457,21 @@ impl Files {
                 .take(((c.w - 24) / ADVANCE).max(0) as usize)
                 .collect();
             c.text(12, c.h - FOOTER + 24 + i as i32 * 16, FG, &shown);
+        }
+        if let Some(menu) = &self.menu {
+            c.framed(menu.rect, 0x7d93ad, 0x202938);
+            for (i, (label, _)) in menu.items.iter().enumerate() {
+                let y = menu.rect.1 + i as i32 * MENU_ROW;
+                let hover =
+                    Rect(menu.rect.0, y, MENU_W, MENU_ROW).contains(self.pointer.0, self.pointer.1);
+                if hover {
+                    c.rect(
+                        Rect(menu.rect.0 + 1, y + 1, MENU_W - 2, MENU_ROW - 2),
+                        0x2d4b69,
+                    );
+                }
+                c.text(menu.rect.0 + 10, y + 4, FG, label);
+            }
         }
     }
 }

@@ -20,7 +20,6 @@ Boot is complete when the initialization log gives way to the grid-pattern wallp
 | KazuOS on the taskbar, or the left Windows key | Bring the launcher to the front |
 | F1 / F2 / F3 | Open Notes / Calculator / Paint, each as a new process |
 | F4 / Ctrl + Shift + Esc | Open Task Manager, or restore and raise it if it is already running |
-| F5 | Open Files, each as a new process |
 | Drag a title bar | Move the window. Close an app with the red x at the right end |
 | App name on the taskbar | Minimize if it is in front, otherwise show or restore it |
 | Alt + Tab / Alt + F4 | Switch between visible apps / close the current app. Use the mouse if the host captures these keys |
@@ -32,7 +31,7 @@ Notes supports appending ASCII text, newlines, and deleting from the end on a US
 
 Task Manager updates PID, memory (KiB), CPU %, CPU ticks, and name every 0.5 seconds on a timer, never on input events. CPU ticks are execution time accumulated by the scheduler (3,579,545 ticks per second), and do not increase while a process is not running, such as when it is waiting for input. CPU % is the tick increase over the last sampling window divided by the elapsed wall time, shown as - until a process has been sampled twice. Select a row and press **End task** to terminate that app, including any unsaved contents. `idle` (PID 0), `init` (PID 1), and `desktop` (PID 10) cannot be ended with this button. Task Manager itself can, which closes it.
 
-Files is a read-only file manager over the initramfs at the root, with `/dev` as a virtual tree. Click a directory to enter it, use Back or `..` to return, and click a file to see its kind and size, with a short text preview when the file looks like text. Arrow keys move the selection and Enter opens it.
+Files is a read-only file manager over the initramfs at the root, with `/dev` as a virtual tree. Open it from the launcher. A single click selects an entry and shows its kind and size, with a short text preview when the file looks like text. Double click or Enter opens it: a directory is entered and a catalog binary in `/bin` is launched through the desktop. Right click opens a context menu with Open or Launch, Info, Refresh, and Back. Arrow keys move the selection.
 
 Each of `apps/{init,desktop,notes,calculator,paint,taskmgr,files}` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
 

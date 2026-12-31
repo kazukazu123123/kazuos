@@ -428,19 +428,64 @@ impl Manager {
         for code in [1, 42, 29] {
             self.event(s, Input::Key(code, false));
         }
-        // Files lists the root, enters /bin on a directory click,
-        // and returns with the Back button. Row geometry matches
-        // apps/files: list top 62, row height 18, name column 12.
+        // Files opens from the launcher, not F5. It lists the
+        // root, enters /bin on a double click, launches a catalog
+        // binary from the right-click menu, and returns with the
+        // Back button. Row geometry matches apps/files: list top
+        // 62, row height 18, name column 12.
         self.event(s, Input::Key(63, true));
+        self.start();
+        assert!(self.windows.iter().all(|w| w.app != FILES));
+        self.event(s, Input::Key(0x15b, true));
+        self.start();
+        let files_button = shell::button(self.launcher, FILES);
+        self.click(s, files_button.0 + 6, files_button.1 + 6);
         self.start();
         let files_id = self.id_of(FILES);
         assert_eq!(self.focus, Some(files_id));
         self.check_label(files_id, 12, 64, "bin/", 0xe6ebf0, 0x161c26);
         let Rect(x, y, _, _) = self.bounds(files_id);
         let (x, y) = (x + BORDER, y + TITLE);
+        // Holding the button and dragging across rows is one
+        // press, not a stream of clicks: the directory must not
+        // open and the selection must stay on the pressed row.
+        self.move_to(s, x + 40, y + 71, 1);
+        self.move_to(s, x + 40, y + 89, 1);
+        self.move_to(s, x + 40, y + 107, 1);
+        self.move_to(s, x + 40, y + 71, 1);
+        self.move_to(s, x + 40, y + 71, 0);
+        self.start();
+        self.check_label(files_id, 12, 64, "bin/", 0xe6ebf0, 0x2d4b69);
+        self.check_label(files_id, 12, 82, "dev/", 0xe6ebf0, 0x161c26);
+        // A single click only selects. The second click of a
+        // double click enters the directory.
+        self.click(s, x + 40, y + 89);
+        self.start();
+        self.check_label(files_id, 12, 64, "bin/", 0xe6ebf0, 0x161c26);
+        self.check_label(files_id, 12, 82, "dev/", 0xe6ebf0, 0x2d4b69);
+        self.click(s, x + 40, y + 71);
         self.click(s, x + 40, y + 71);
         self.start();
         self.check_label(files_id, 12, 118, "files", 0xe6ebf0, 0x161c26);
+        // Right click on /bin/calculator opens the context menu
+        // with Launch first; choosing it launches exactly one
+        // new Calculator through the compositor.
+        let calculators = self.windows.iter().filter(|w| w.app == CALCULATOR).count();
+        self.move_to(s, x + 40, y + 89, 2);
+        self.move_to(s, x + 40, y + 89, 0);
+        self.start();
+        self.check_label(files_id, 50, 93, "Launch", 0xe6ebf0, 0x2d4b69);
+        self.click(s, x + 60, y + 100);
+        self.start();
+        assert_eq!(
+            self.windows.iter().filter(|w| w.app == CALCULATOR).count(),
+            calculators + 1
+        );
+        let launched = self.focus.unwrap();
+        assert_eq!(self.win(launched).unwrap().app, CALCULATOR);
+        self.hide(launched, true);
+        self.raise(files_id);
+        self.start();
         self.click(s, x + 40, y + 21);
         self.start();
         self.check_label(files_id, 12, 64, "bin/", 0xe6ebf0, 0x161c26);

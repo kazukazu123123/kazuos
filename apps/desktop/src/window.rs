@@ -409,6 +409,24 @@ impl Manager {
                 // A reply queued before close must not touch a new occupant's mapping.
                 continue;
             };
+            if self.win(i).unwrap().app == FILES && msg & 255 == LAUNCH_REQUEST {
+                // Files asks, the compositor launches. APP_LAUNCH
+                // stays desktop-only, and the app index is checked
+                // against the fixed catalog, so no arbitrary path
+                // can be executed. The result goes back to the
+                // requesting window for its status line.
+                let app = (msg >> 8) as usize;
+                let code = if app < APPS.len() {
+                    self.launch(app)
+                } else {
+                    INVALID
+                };
+                if let Some(w) = self.win_mut(i) {
+                    w.enqueue(LAUNCH_RESULT | code << 8);
+                }
+                changed = true;
+                continue;
+            }
             if self.win(i).unwrap().app == TASKMGR && msg & 255 == END_TASK {
                 let target = msg >> 8;
                 if target != 0
@@ -535,7 +553,7 @@ impl Manager {
             Label::format(format_args!("{}", TITLES[w.app]))
         }
     }
-    fn launch(&mut self, app: usize, s: &Screen) {
+    fn launch(&mut self, app: usize) -> u64 {
         if self.error.take().is_some() {
             self.invalidate_id(LAUNCHER);
         }
@@ -544,7 +562,7 @@ impl Manager {
         {
             self.raise(id);
             self.win_mut(id).unwrap().enqueue_paint();
-            return;
+            return 0;
         }
         // Window IDs count upward and are never reused, so a stale
         // request can never name a later window. The kernel allocates
@@ -574,14 +592,14 @@ impl Manager {
             self.error = Some("Out of memory");
             self.invalidate_id(LAUNCHER);
             self.raise(LAUNCHER);
-            return;
+            return OUT_OF_MEMORY;
         }
         let pid = call(APP_LAUNCH, id as u64, app as u64).0;
         if !(DESKTOP + 1..=u32::MAX as u64).contains(&pid) {
             self.error = Some(launch_error(pid));
             self.invalidate_id(LAUNCHER);
             self.raise(LAUNCHER);
-            return;
+            return pid;
         }
         self.next_id += 1;
         let (fw, fh) = (w + 2 * BORDER, h + TITLE + BORDER);
@@ -592,8 +610,8 @@ impl Manager {
             pid,
             app,
             bounds: Rect(
-                (150 + off).min(s.w as i32 - fw),
-                (80 + off).min(s.h as i32 - TASKBAR - fh),
+                (150 + off).min(self.screen.0 - fw),
+                (80 + off).min(self.screen.1 - TASKBAR - fh),
                 fw,
                 fh,
             ),
@@ -626,6 +644,7 @@ impl Manager {
         {
             w.enqueue_paint()
         }
+        0
     }
     fn raise(&mut self, i: usize) {
         let z = self.order.iter().position(|&id| id == i).unwrap();
@@ -743,12 +762,42 @@ impl Manager {
             self.capture = Some(i);
         }
     }
+    // A right press raises the window under the cursor and, inside
+    // a client area, captures the pointer so the client sees the
+    // press, the drag and the release. It never starts a move or
+    // resize drag and never clicks the launcher or taskbar.
+    fn right_press(&mut self, s: &Screen) {
+        let (x, y) = (s.x, s.y);
+        if y >= s.h as i32 - TASKBAR {
+            return;
+        }
+        let Some(i) = self
+            .order
+            .iter()
+            .rev()
+            .copied()
+            .find(|&i| self.visible(i) && self.bounds(i).contains(x, y))
+        else {
+            self.set_focus(None);
+            return;
+        };
+        self.raise(i);
+        if i != LAUNCHER {
+            let r = self.bounds(i);
+            if self.win(i).unwrap().client_rect(r).contains(x, y) {
+                self.capture = Some(i);
+            }
+        }
+    }
     fn mouse(&mut self, s: &mut Screen, b: u8) -> bool {
-        let down = b & 1 != 0;
-        let initial = down && self.buttons & 1 == 0;
+        let down = b & BUTTON_LEFT != 0;
+        let initial = down && self.buttons & BUTTON_LEFT == 0;
+        let initial_right = b & BUTTON_RIGHT != 0 && self.buttons & BUTTON_RIGHT == 0;
         self.buttons = b;
         if initial {
             self.press(s)
+        } else if initial_right && self.drag.is_none() && self.capture.is_none() {
+            self.right_press(s)
         }
         let (x, y) = (s.x, s.y);
         if let Some(drag) = self.drag {
@@ -778,7 +827,7 @@ impl Manager {
             return true;
         }
         let Some(i) = self.capture else {
-            if !down {
+            if b == 0 {
                 // Hover cursor: resize arrows on the edges of a
                 // resizable window. A movable frame keeps the
                 // normal arrow.
@@ -804,7 +853,7 @@ impl Manager {
             }
             return initial;
         };
-        if !down {
+        if b & (BUTTON_LEFT | BUTTON_RIGHT) == 0 {
             self.capture = None
         }
         if i == LAUNCHER {
@@ -823,7 +872,7 @@ impl Manager {
             if let Some(id) = self.armed.take()
                 && Some(id) == hit
             {
-                self.launch(id, s)
+                self.launch(id);
             }
             return true;
         }
@@ -911,7 +960,7 @@ impl Manager {
             56 => self.alt = down,
             29 | 0x11d => self.ctrl = down,
             1 if self.ctrl && self.shift && down => {
-                self.launch(TASKMGR, s);
+                self.launch(TASKMGR);
                 return true;
             }
             15 if down && self.alt => {
@@ -921,15 +970,11 @@ impl Manager {
                 return true;
             }
             62 if down && !self.alt => {
-                self.launch(TASKMGR, s);
+                self.launch(TASKMGR);
                 return true;
             }
             59..=61 if down => {
-                self.launch((code - 59) as usize, s);
-                return true;
-            }
-            63 if down && !self.alt => {
-                self.launch(FILES, s);
+                self.launch((code - 59) as usize);
                 return true;
             }
             0x15b if down => {
