@@ -185,20 +185,21 @@ impl Viewer {
             self.scroll = self.max_scroll(c);
         }
         self.scroll = self.scroll.min(self.max_scroll(c));
+        self.follow_btn.selected = self.follow;
         self.draw(c);
     }
     fn draw(&self, c: &mut Canvas) {
         c.fill(BG);
-        c.button(
+        self.follow_btn.draw(
+            c,
             FOLLOW,
             if self.follow {
                 "Follow: On"
             } else {
                 "Follow: Off"
             },
-            self.follow_btn.pressed,
         );
-        c.button(CLEAR, "Clear", self.clear_btn.pressed);
+        self.clear_btn.draw(c, CLEAR, "Clear");
         let status = if self.status.is_empty() {
             Label::<32>::format(format_args!("{} lines", self.lines()))
         } else {

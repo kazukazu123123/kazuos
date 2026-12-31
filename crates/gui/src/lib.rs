@@ -1,7 +1,9 @@
 #![no_std]
 mod draw;
 mod font;
+mod widget;
 pub use draw::*;
+pub use widget::Button;
 
 // Small, allocation-free ASCII formatting for labels and numeric fields.
 pub struct Label<const N: usize> {
@@ -161,26 +163,6 @@ impl Rect {
         let right = (self.0 + self.2).max(other.0 + other.2);
         let bottom = (self.1 + self.3).max(other.1 + other.3);
         Rect(x, y, right - x, bottom - y)
-    }
-}
-/// Fire only on release inside the control where the press began.
-#[derive(Default)]
-pub struct Button {
-    held: bool,
-    armed: bool,
-    pub pressed: bool,
-}
-impl Button {
-    pub fn update(&mut self, r: Rect, x: i32, y: i32, buttons: u8) -> bool {
-        let down = buttons & 1 != 0;
-        let inside = r.contains(x, y);
-        if down && !self.held {
-            self.armed = inside
-        }
-        let fire = self.held && !down && self.armed && inside;
-        self.held = down;
-        self.pressed = self.armed && down && inside;
-        fire
     }
 }
 pub const ADVANCE: i32 = 8;

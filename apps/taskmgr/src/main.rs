@@ -60,12 +60,13 @@ struct Manager {
     rows: Vec<Process>,
     selected: Option<u64>,
     end: Button,
+    tab_processes: Button,
+    tab_performance: Button,
     // First visible row. The list is longer than the window once many
     // apps are open, so it scrolls instead of drawing past the footer.
     scroll: usize,
     dragging: bool,
     held: bool,
-    end_enabled: bool,
     // Previous tick sample keyed by PID and image, with its monotonic
     // timestamp. The list refreshes only on the flagged 500 ms timer
     // PAINT, never on input or resize PAINTs, so each refresh is one
@@ -223,15 +224,14 @@ impl Manager {
         if event & 255 == POINTER {
             let (x, y, b) = coords(event);
             press = b & 1 != 0 && !self.held;
-            // Tabs switch on the initial press only, not when a
-            // drag that started elsewhere crosses over them.
-            if press {
-                if TAB_PROCESSES.contains(x, y) {
-                    self.tab = Tab::Processes;
-                }
-                if TAB_PERFORMANCE.contains(x, y) {
-                    self.tab = Tab::Performance;
-                }
+            // Tabs are toggle buttons: they switch on release
+            // over the tab where the press began, like every
+            // other button, and the active one draws selected.
+            if self.tab_processes.update(TAB_PROCESSES, x, y, b) {
+                self.tab = Tab::Processes;
+            }
+            if self.tab_performance.update(TAB_PERFORMANCE, x, y, b) {
+                self.tab = Tab::Performance;
             }
             self.held = b & 1 != 0;
         }
@@ -265,6 +265,9 @@ impl Manager {
                 let row = self.scroll + ((y - TOP) / ROW) as usize;
                 self.selected = self.rows[..].get(row).map(|p| p.pid);
             }
+            self.end.enabled = self.rows[..]
+                .iter()
+                .any(|p| Some(p.pid) == self.selected && !p.protected);
             if self.end.update(END, x, y, b)
                 && let Some(p) = self.rows[..]
                     .iter()
@@ -283,18 +286,10 @@ impl Manager {
         }
         self.scroll = self.scroll.min(self.max_scroll(c));
         c.fill(0x161c26);
-        for (rect, label, tab) in [
-            (TAB_PROCESSES, "Processes", Tab::Processes),
-            (TAB_PERFORMANCE, "Performance", Tab::Performance),
-        ] {
-            if self.tab == tab {
-                c.framed(rect, 0x7d93ad, 0x2d4b69);
-                c.text(rect.0 + 10, rect.1 + 6, FG, label);
-            } else {
-                c.framed(rect, 0x465466, 0x202938);
-                c.text(rect.0 + 10, rect.1 + 6, DIM, label);
-            }
-        }
+        self.tab_processes.selected = self.tab == Tab::Processes;
+        self.tab_performance.selected = self.tab == Tab::Performance;
+        self.tab_processes.draw(c, TAB_PROCESSES, "Processes");
+        self.tab_performance.draw(c, TAB_PERFORMANCE, "Performance");
         match self.tab {
             Tab::Processes => self.draw_processes(c),
             Tab::Performance => self.draw_performance(c),
@@ -317,7 +312,7 @@ impl Manager {
         ] {
             c.text(x, 36, FG, s);
         }
-        self.end_enabled = self.rows[..]
+        self.end.enabled = self.rows[..]
             .iter()
             .any(|p| Some(p.pid) == self.selected && !p.protected);
         let visible = Self::visible_rows(c);
@@ -357,12 +352,7 @@ impl Manager {
             c.rect(bar, 0x202938);
             c.framed(self.thumb(c), 0x465466, 0x2d4b69);
         }
-        if self.end_enabled && self.selected.is_some() {
-            c.button(END, "End task", self.end.pressed)
-        } else {
-            c.framed(END, 0x465466, 0x202938);
-            c.text(END.0 + 8, END.1 + 8, DIM, "End task");
-        }
+        self.end.draw(c, END, "End task");
     }
     fn draw_performance(&self, c: &mut Canvas) {
         c.text(12, 44, FG, "CPU");

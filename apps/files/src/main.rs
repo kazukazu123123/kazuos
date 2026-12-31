@@ -322,6 +322,9 @@ impl Files {
                 let press_right = right && !self.held_right;
                 self.held_left = left;
                 self.held_right = right;
+                // Back is disabled at the root; the widget
+                // then neither hovers nor fires.
+                self.back.enabled = self.path != "/";
                 if press_right {
                     // Right click selects the row under the cursor
                     // and opens the context menu there. On empty
@@ -344,7 +347,7 @@ impl Files {
                         } else {
                             self.menu = None;
                         }
-                    } else if self.back.update(BACK, x, y, b) && self.path != "/" {
+                    } else if self.back.update(BACK, x, y, b) {
                         self.parent();
                     } else {
                         // Keep the Back button state in sync even
@@ -400,7 +403,7 @@ impl Files {
                             self.dragging = false;
                         }
                     }
-                    if self.back.update(BACK, x, y, b) && self.path != "/" {
+                    if self.back.update(BACK, x, y, b) {
                         self.parent();
                     }
                 }
@@ -444,12 +447,8 @@ impl Files {
     }
     fn draw(&mut self, c: &mut Canvas) {
         c.fill(0x161c26);
-        if self.path == "/" {
-            c.framed(BACK, 0x465466, 0x202938);
-            c.text(BACK.0 + 8, BACK.1 + 6, DIM, "Back");
-        } else {
-            c.button(BACK, "Back", self.back.pressed);
-        }
+        self.back.enabled = self.path != "/";
+        self.back.draw(c, BACK, "Back");
         c.framed(Rect(80, 8, c.w - 88, 26), 0x465466, 0x10151f);
         c.text(88, 14, FG, &self.path);
         for (x, s) in [(COL_NAME, "Name"), (COL_KIND, "Kind"), (COL_SIZE, "Size")] {

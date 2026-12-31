@@ -778,7 +778,7 @@ impl Manager {
         self.start();
         let klog_id = self.id_of(KLOGVIEWER);
         assert_eq!(self.focus, Some(klog_id));
-        self.check_label(klog_id, 16, 13, "Follow: On", 0xebf0f5, 0x2d3746);
+        self.check_label(klog_id, 16, 13, "Follow: On", 0xe6ebf0, 0x2d4b69);
         self.hide(klog_id, true);
         // Force close: a closing window whose grace deadline
         // passes is terminated and reclaimed even though the

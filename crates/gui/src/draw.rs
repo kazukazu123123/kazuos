@@ -127,10 +127,17 @@ impl<'a> Canvas<'a> {
         self.rect(Rect(x, y, w, h), border);
         self.rect(Rect(x + 1, y + 1, w - 2, h - 2), face);
     }
-    // The client controls use the palette from legacy runtime/gui_ui.rs.
+    // Legacy entry point for apps not yet on the Button
+    // widget. It draws through the widget palette so old and
+    // new buttons match; new code uses Button::draw, which
+    // also knows hover, selected, and disabled.
     pub fn button(&mut self, r: Rect, label: &str, pressed: bool) {
-        self.framed(r, 0x5fa5dc, if pressed { 0x376491 } else { 0x2d3746 });
-        self.text(r.0 + 8, r.1 + (r.3 - GLYPH_H) / 2, 0xebf0f5, label);
+        let state = if pressed {
+            crate::widget::State::Pressed
+        } else {
+            crate::widget::State::Normal
+        };
+        crate::widget::draw_button(self, r, label, state);
     }
 }
 
