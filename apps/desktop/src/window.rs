@@ -259,7 +259,14 @@ impl Window {
         if drawn == self.size && self.shown != self.size {
             // The requested size arrived. Resize prepared the
             // staging buffer fallibly, so the swap cannot fail.
-            assert_eq!(self.pending_snapshot.len(), pixels);
+            if self.pending_snapshot.len() != pixels
+                && !prepare_snapshot(&mut self.pending_snapshot, pixels)
+            {
+                // Keep the frame on screen rather than aborting
+                // the desktop over a staging buffer.
+                self.busy = false;
+                return;
+            }
             self.opaque = copy_frame(self.source, &mut self.pending_snapshot);
             core::mem::swap(&mut self.snapshot, &mut self.pending_snapshot);
             self.shown = self.size;
@@ -567,6 +574,11 @@ impl Manager {
                 }
                 changed |= visible;
             }
+            if msg == COMMIT_UNCHANGED && self.win(i).unwrap().busy {
+                // Nothing changed on screen. Keep the previous
+                // frame and skip the copy and recomposition.
+                self.win_mut(i).unwrap().busy = false;
+            }
         }
         for w in &mut self.windows {
             // A resize paint can be dropped when the queue is
@@ -646,6 +658,29 @@ impl Manager {
         win.stop_sent = send_window(pid, STOP);
         self.invalidate_id(i);
     }
+    fn pid_live(pid: u64) -> bool {
+        for index in 0.. {
+            match call(GET_PROCESS_INFO, index, 0).0 {
+                found if found == pid => return true,
+                NO_PROCESS => return false,
+                _ => {}
+            }
+        }
+        unreachable!()
+    }
+    // True when an opaque visible window above position z in
+    // the stacking order fully covers this window's bounds.
+    fn covered_at(&self, z: usize, id: usize) -> bool {
+        let r = self.bounds(id);
+        self.order[z + 1..].iter().any(|&above| {
+            self.win(above).is_some_and(|w| {
+                w.visible && w.fully_opaque() && {
+                    let a = w.bounds;
+                    a.0 <= r.0 && a.1 <= r.1 && a.0 + a.2 >= r.0 + r.2 && a.1 + a.3 >= r.1 + r.3
+                }
+            })
+        })
+    }
     pub fn tick(&mut self) -> bool {
         // Enumerate live processes once; windows whose PID is gone crashed
         // or exited without a close request.
@@ -657,26 +692,46 @@ impl Manager {
             }
             live.push(pid);
         }
+        // Enumeration by index is racy: a process exiting
+        // mid-scan shifts later indices, so a live window can
+        // look gone in one scan. Confirm each candidate with a
+        // fresh scan before hiding it, or a resize next to a
+        // closing window could terminate a live process.
         let gone: Vec<usize> = self
             .windows
             .iter()
-            .filter(|w| !live.contains(&w.pid))
+            .filter(|w| !live.contains(&w.pid) && !Self::pid_live(w.pid))
             .map(|w| w.id)
             .collect();
         let changed = !gone.is_empty();
         for id in gone {
             self.hide(id, true);
         }
-        for w in self
-            .windows
-            .iter_mut()
-            .filter(|w| matches!(w.app, TASKMGR | KLOGVIEWER) && w.visible)
-        {
-            // The only flagged timer PAINTs. Launch, close, raise and
-            // resize send plain PAINTs, which redraw existing data.
-            // Task Manager refreshes its data and the Kernel Log
-            // Viewer tails /dev/klog on this tick.
-            w.enqueue_timer_paint()
+        // The only flagged timer PAINTs. Launch, close, raise and
+        // resize send plain PAINTs, which redraw existing data.
+        // Task Manager refreshes its data and the Kernel Log
+        // Viewer tails /dev/klog on this tick. A window fully
+        // covered by an opaque window above it shows nothing,
+        // so it skips the tick and catches up on the plain
+        // PAINT when raised; with hundreds of stacked viewers
+        // this is the difference between every window redrawing
+        // twice a second and only the visible top layer.
+        let timer_ids: Vec<usize> = self
+            .order
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, id)| {
+                self.win(*id)
+                    .is_some_and(|w| matches!(w.app, TASKMGR | KLOGVIEWER) && w.visible)
+            })
+            .filter(|(z, id)| !self.covered_at(*z, *id))
+            .map(|(_, id)| id)
+            .collect();
+        for id in timer_ids {
+            if let Some(w) = self.win_mut(id) {
+                w.enqueue_timer_paint()
+            }
         }
         changed
     }

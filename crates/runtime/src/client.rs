@@ -2,8 +2,8 @@ use super::{call, call3, exit, grant, ipc_create, ipc_open, ipc_receive, ipc_sen
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use kazuos_abi::*;
 use kazuos_gui::{
-    COMMIT, Canvas, SET_BLUR, SET_STYLE, STOP, STYLE_BORDERLESS, STYLE_MOVABLE, STYLE_RESIZABLE,
-    STYLE_TITLEBAR, WND_BTN_ALL, paint_size,
+    COMMIT, COMMIT_UNCHANGED, Canvas, SET_BLUR, SET_STYLE, STOP, STYLE_BORDERLESS, STYLE_MOVABLE,
+    STYLE_RESIZABLE, STYLE_TITLEBAR, WND_BTN_ALL, paint_size,
 };
 pub use kazuos_gui::{WND_BTN_ALL as WND_BUTTONS, WND_BTN_CLOSE, WND_BTN_MAX, WND_BTN_MIN};
 
@@ -77,7 +77,11 @@ pub fn set_window_style(style: WindowStyle) {
 }
 
 /// Run one application with its own writable surface. Only accept desktop commands.
-pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {
+/// The render callback returns whether it drew a new frame.
+/// Returning false answers COMMIT_UNCHANGED, so an event that
+/// changed nothing (a timer tick with no new data) costs no
+/// surface copy or recomposition in the compositor.
+pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas) -> bool) -> ! {
     let (mut w, mut h) = SIZES[index];
     // The image index determines layout, not the surface assigned to
     // this instance. ID 0 resolves to this instance's writable surface;
@@ -136,8 +140,8 @@ pub fn run(index: usize, mut render: impl FnMut(u64, &mut Canvas)) -> ! {
             // Exclusive producer until COMMIT. The grant was validated above;
             // no slice survives the reply or the next dispatch.
             let pixels = unsafe { core::slice::from_raw_parts_mut(base, (w * h) as usize) };
-            render(event, &mut Canvas::new(pixels, w, h));
-            send_desktop(COMMIT);
+            let drawn = render(event, &mut Canvas::new(pixels, w, h));
+            send_desktop(if drawn { COMMIT } else { COMMIT_UNCHANGED });
         }
         call(WAIT_EVENT, u64::MAX, 0);
     }

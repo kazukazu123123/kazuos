@@ -56,6 +56,11 @@ pub const SET_STYLE: u64 = 8;
 // error code APP_LAUNCH returned, such as OUT_OF_MEMORY.
 pub const LAUNCH_REQUEST: u64 = 9;
 pub const LAUNCH_RESULT: u64 = 10;
+// Client to compositor: the dispatched event changed nothing
+// on screen, so the compositor keeps the previous frame
+// instead of copying the surface and recompositing. This is
+// what a timer tick with no new data answers.
+pub const COMMIT_UNCHANGED: u64 = 11;
 // Pointer button bits, as reported by the PS/2 mouse.
 pub const BUTTON_LEFT: u8 = 1;
 pub const BUTTON_RIGHT: u8 = 2;

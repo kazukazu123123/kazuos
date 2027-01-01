@@ -455,7 +455,10 @@ impl Manager {
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(_: u64) -> ! {
     let mut manager = Manager::default();
-    kazuos_runtime::client::run(TASKMGR, |event, c| manager.frame(event, c))
+    kazuos_runtime::client::run(TASKMGR, |event, c| {
+        manager.frame(event, c);
+        true
+    })
 }
 fn push_history(history: &mut Vec<u32>, value: u32) {
     if history.len() == HISTORY {

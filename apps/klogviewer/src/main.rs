@@ -34,6 +34,10 @@ struct Viewer {
     follow_btn: Button,
     clear_btn: Button,
     status: &'static str,
+    // Size of the last frame actually drawn. A timer PAINT at
+    // a new size must draw even with no new log lines, because
+    // the resize PAINT may have coalesced into it.
+    drawn_size: (i32, i32),
 }
 
 impl Viewer {
@@ -97,22 +101,27 @@ impl Viewer {
         self.scroll = self.scroll.min(max);
         self.follow = self.scroll >= max;
     }
-    fn poll(&mut self) {
+    // True when new log text (or a new status) arrived, so
+    // the caller knows whether a redraw would change anything.
+    fn poll(&mut self) -> bool {
         if self.fd.is_none() {
             match file_open(DEV_KLOG) {
                 Ok(fd) => self.fd = Some(fd),
                 Err(_) => {
+                    let changed = self.status != "Cannot open /dev/klog";
                     self.status = "Cannot open /dev/klog";
-                    return;
+                    return changed;
                 }
             }
         }
         let fd = self.fd.unwrap();
         let mut buf = [0u8; 4096];
+        let mut changed = false;
         loop {
             match file_read(fd, &mut buf) {
                 Ok(0) => break,
                 Ok(n) => {
+                    changed = true;
                     self.text
                         .push_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
                     if self.text.len() > KEEP {
@@ -123,17 +132,26 @@ impl Viewer {
                     }
                 }
                 Err(_) => {
+                    changed |= self.status != "Read error";
                     self.status = "Read error";
                     break;
                 }
             }
         }
+        changed
     }
-    fn frame(&mut self, event: u64, c: &mut Canvas) {
+    fn frame(&mut self, event: u64, c: &mut Canvas) -> bool {
         // New lines arrive on the timer PAINT; other events just
         // redraw, but polling then too keeps the view current
         // after a resize or a click.
-        self.poll();
+        let changed = self.poll();
+        // A timer tick with no new lines and the same size
+        // would redraw the identical frame. Answer unchanged
+        // instead, so hundreds of viewers do not each copy and
+        // recomposite a full window twice a second.
+        if paint_is_timer(event) && !changed && self.drawn_size == (c.w, c.h) {
+            return false;
+        }
         match event & 255 {
             POINTER => {
                 let (x, y, b) = coords(event);
@@ -187,6 +205,8 @@ impl Viewer {
         self.scroll = self.scroll.min(self.max_scroll(c));
         self.follow_btn.selected = self.follow;
         self.draw(c);
+        self.drawn_size = (c.w, c.h);
+        true
     }
     fn draw(&self, c: &mut Canvas) {
         c.fill(BG);

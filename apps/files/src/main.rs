@@ -547,5 +547,8 @@ fn error_name(error: u64) -> &'static str {
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(_: u64) -> ! {
     let mut files = Files::default();
-    kazuos_runtime::client::run(FILES, |event, c| files.frame(event, c))
+    kazuos_runtime::client::run(FILES, |event, c| {
+        files.frame(event, c);
+        true
+    })
 }

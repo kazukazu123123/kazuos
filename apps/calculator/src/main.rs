@@ -5,7 +5,10 @@ use kazuos_gui::*;
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(_: u64) -> ! {
     let mut app = Calc::default();
-    kazuos_runtime::client::run(kazuos_abi::CALCULATOR, |event, c| app.frame(event, c))
+    kazuos_runtime::client::run(kazuos_abi::CALCULATOR, |event, c| {
+        app.frame(event, c);
+        true
+    })
 }
 
 const BUTTONS: &[u8] = b"C<%/789*456-123+000=";

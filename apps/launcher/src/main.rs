@@ -119,5 +119,8 @@ impl Launcher {
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(_: u64) -> ! {
     let mut launcher = Launcher::default();
-    kazuos_runtime::client::run(LAUNCHER_APP, |event, c| launcher.frame(event, c))
+    kazuos_runtime::client::run(LAUNCHER_APP, |event, c| {
+        launcher.frame(event, c);
+        true
+    })
 }

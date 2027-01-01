@@ -5,7 +5,10 @@ use kazuos_gui::*;
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(_: u64) -> ! {
     let mut app = Paint::default();
-    kazuos_runtime::client::run(kazuos_abi::PAINT_APP, |event, c| app.frame(event, c))
+    kazuos_runtime::client::run(kazuos_abi::PAINT_APP, |event, c| {
+        app.frame(event, c);
+        true
+    })
 }
 
 const COLORS: [u32; 6] = [INK, 0xc04040, 0x2860c0, 0x008040, 0xffa000, WHITE];

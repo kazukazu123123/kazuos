@@ -5,7 +5,10 @@ use kazuos_gui::*;
 #[unsafe(no_mangle)]
 pub extern "sysv64" fn _start(_: u64) -> ! {
     let mut app = Notes::new();
-    kazuos_runtime::client::run(kazuos_abi::NOTES, |event, c| app.frame(event, c))
+    kazuos_runtime::client::run(kazuos_abi::NOTES, |event, c| {
+        app.frame(event, c);
+        true
+    })
 }
 
 const BLANK: Rect = Rect(6, 5, 56, 24);
