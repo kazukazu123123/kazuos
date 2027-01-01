@@ -17,7 +17,7 @@ members = [
     "apps/files",
     "apps/klogviewer",
     "apps/launcher",
-    "apps/rtc",
+    "drivers/rtc",
 ]
 
 [workspace.package]
