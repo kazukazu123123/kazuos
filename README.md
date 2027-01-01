@@ -38,7 +38,7 @@ Kernel Log Viewer tails `/dev/klog`, the kernel log ring buffer, refreshing ever
 
 Device files live under `/dev` in the same namespace: `/dev/input/mouse` and `keyboard` for the compositor, and the writable `/dev/null` and `/dev/zero`. Regular files are read-only; FILE_WRITE and FILE_IOCTL act on device fds. Ring 3 driver modules (KDM) claim ports, IRQs, and MMIO ranges from the kernel exclusively and register device nodes under /dev; file operations on a node forward to the driver as queued requests. Only a process loaded as a driver from a .kdm file through KDM_LOAD may claim or register (KDM_UNLOAD stops it and unregisters its nodes); APP_LAUNCH cannot start a driver. The RTC driver (`/drv/rtc.kdm`) publishes /dev/rtc (read an HH:MM:SS line, or ioctl for seconds and date), and PS/2 stays in the kernel.
 
-Each of `apps/{init,desktop,notes,calculator,paint,taskmgr,files,klogviewer,launcher}` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
+Each of `apps/{init,desktop,notes,calculator,paint,taskmgr,files,klogviewer,launcher}` and the driver `drivers/rtc` is a separate Cargo package and ELF. `init` requests that the desktop be started and stays resident until the session ends. `idle` is a kernel thread that waits when no other thread is runnable.
 
 Notes, Calculator, Paint, Files, and Kernel Log Viewer can each be opened multiple times, with no fixed limit on the total number of windows. When the same app is open more than once, `#PID` is appended to its title and taskbar entry. Click the taskbar to return to an existing window. Task Manager and the Launcher are each limited to a single instance.
 
