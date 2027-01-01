@@ -147,12 +147,15 @@ pub fn frame(
                 c.rect(g, WHITE);
                 c.rect(Rect(g.0 + 2, g.1 + 2, 6, 6), shade);
             }
-            _ => c.text(
-                b.0 + (CLOSE - ADVANCE) / 2 + shift,
-                b.1 + (CLOSE - GLYPH_H) / 2 + shift,
-                WHITE,
-                "x",
-            ),
+            _ => {
+                // Close icon: two diagonal strokes in the same
+                // 10x10 box the maximize square uses, drawn as
+                // shapes like the minimize and maximize icons
+                // instead of a text glyph.
+                let g = Rect(b.0 + 4 + shift, b.1 + 4 + shift, 10, 10);
+                c.line((g.0, g.1), (g.0 + 8, g.1 + 8), 2, WHITE);
+                c.line((g.0 + 8, g.1), (g.0, g.1 + 8), 2, WHITE);
+            }
         }
     }
 }
